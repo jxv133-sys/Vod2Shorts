@@ -6,17 +6,18 @@ A local, self-hosted pipeline that automatically finds the best moments in a vid
 
 1. **Audio extraction** — FFmpeg extracts a mono 16kHz WAV from the input video
 2. **Transcription** — faster-whisper (CTranslate2) transcribes speech with timestamps
-3. **Scoring** — each segment is scored on audio energy (RMS), keyword detection, and punctuation
-4. **Clip selection** — top N segments are expanded to 20–45s clips, overlaps merged
-5. **Clip extraction** — FFmpeg extracts clips from the original video (stream-copy, no quality loss)
-6. **Subtitles** — subtitles are rendered with Pillow and burned into each clip
+3. **Scoring** — each segment is scored on text (keywords, phrases, punctuation), audio energy and volume spikes, vocal emotion (librosa), and optionally a local LLM via Ollama (which also enables hook detection)
+4. **Clip selection** — the best moments are expanded to 30–100s clips (configurable), snapped to natural pauses, spaced apart and de-overlapped
+5. **Clip extraction** — FFmpeg cuts each clip (re-encoded with libx264 for frame-accurate cuts); silent lead-in/tail is trimmed from the clip window before encoding
+6. **Subtitles** — an SRT is written per clip and burned in with FFmpeg's `subtitles` filter
 7. **Reports** — a `_why_chosen.txt` file is written alongside each clip explaining the selection
+8. **Shorts (optional)** — `--shorts` reformats clips to 9:16 with facecam detection and animated word-by-word captions
 
 ## Requirements
 
-- macOS (tested on Apple Silicon)
-- Python 3.10+
-- FFmpeg (via Homebrew)
+- macOS (tested on Apple Silicon) or Linux
+- Python 3.10+ (the test suite is run on 3.11 and 3.13; the Docker image uses 3.11)
+- FFmpeg (Homebrew on macOS, `apt install ffmpeg` on Ubuntu)
 
 ## Installation
 
@@ -30,6 +31,13 @@ cd local-clipper
 
 # 3. Install Python dependencies
 pip3 install -r requirements.txt
+```
+
+Optional extras:
+
+```bash
+pip3 install -r requirements-dev.txt       # pytest + hypothesis, for running the tests
+pip3 install -r requirements-optional.txt  # sentence-transformers, openai-whisper (pulls in PyTorch)
 ```
 
 ## Usage
@@ -62,6 +70,10 @@ python3 main.py input.mp4
 | `--keywords` | built-in list | Space-separated words that boost segment scores |
 | `--llm` | off | Enable local LLM scoring via Ollama |
 | `--llm-model` | `llama3` | Ollama model name |
+| `--shorts` | off | Also produce 9:16 vertical versions with animated captions |
+| `--url` | — | Download a YouTube video with yt-dlp and clip it |
+
+See [CLI_CHEATSHEET.md](CLI_CHEATSHEET.md) for every flag.
 
 **Examples:**
 
@@ -125,7 +137,8 @@ python3 main.py video.mp4 --llm
 
 - Transcription speed depends on CPU — a 10-minute video takes ~3-5 minutes on Apple Silicon with the `base` model (faster-whisper with int8 quantization)
 - Subtitle font uses system fonts (Helvetica/Arial on macOS); falls back to a basic font if none found
-- Stream-copy extraction preserves original quality but may have slightly inaccurate cut points on some codecs; the pipeline automatically re-encodes if the duration is off by more than 1 second
+- Clips are re-encoded at each stage (extract, subtitles, vertical) with the fast `ultrafast`/CRF 23 settings, which costs some quality; see [docs/ROADMAP.md](docs/ROADMAP.md)
+- Transcripts are cached in `~/.cache/local-clipper`, keyed by the audio content, Whisper model and language — re-running the same video skips transcription (`--no-cache` forces a fresh run)
 
 ---
 
@@ -144,7 +157,11 @@ Features:
 - Options panel (Whisper model, top N, keywords, LLM toggle)
 - Live progress log streamed in real time
 - Results panel with download links and inline "why chosen" reports
-- Job queue — submit multiple videos and track each job's status
+- Job queue — submit multiple videos and track each job's status. Jobs run one at a time by default (`--max-concurrent-jobs N` to change); queued jobs wait for a free slot
+- Each job writes to its own folder, `<output-dir>/<video name>_<job id>/`, so runs never overwrite each other
+- Uploaded videos are deleted when the job finishes (`--no-cleanup-uploads` to keep them)
+
+Jobs are kept in memory: restarting the server clears the job list, but files in the output folder stay.
 
 ---
 
@@ -298,6 +315,8 @@ ip addr show | grep "inet " | grep -v 127.0.0.1
 ipconfig getifaddr en0
 ```
 
+The web server has **no login**. Only expose it on a network you trust, or bind it to this machine only with `python3 web_server.py --host 127.0.0.1`.
+
 If you're behind a firewall, open port 6800:
 
 ```bash
@@ -324,7 +343,7 @@ Install FFmpeg:
 
 **Whisper model download fails (SSL error on macOS)**
 
-The pipeline includes an automatic SSL fix using `certifi`. If you still see SSL errors:
+The pipeline points Python at `certifi`'s certificate bundle when `certifi` is installed (it never disables TLS verification). If you still see SSL errors:
 
 ```bash
 pip3 install certifi
@@ -376,3 +395,16 @@ ports:
 ```
 
 Then access the UI at `http://localhost:7000`.
+
+---
+
+## Development
+
+```bash
+pip3 install -r requirements-dev.txt
+python3 -m pytest
+```
+
+Semantic-dedup tests are skipped automatically when `sentence-transformers` or its model is unavailable.
+
+Planned work and known issues are tracked in [docs/ROADMAP.md](docs/ROADMAP.md); release notes are in [docs/CHANGELOG.md](docs/CHANGELOG.md).
