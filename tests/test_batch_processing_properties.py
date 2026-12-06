@@ -115,7 +115,7 @@ def test_property_14_cancelled_job_stops_processing(n_clips, cancel_after):
     call_count = [0]
 
     def mock_apply(clip_path, facecam_region, canvas_layout, output_path, config,
-                   reference_resolution=None, clip_resolution=None):
+                   reference_resolution=None, clip_resolution=None, **kwargs):
         call_count[0] += 1
         processed_clips.append(clip_path)
         # Cancel the job after processing `cancel_after` clips
@@ -133,9 +133,10 @@ def test_property_14_cancelled_job_stops_processing(n_clips, cancel_after):
         f"Expected status 'cancelled', got '{job.status}'"
     )
 
-    # Must not have processed all clips (some were skipped due to cancellation)
-    assert len(processed_clips) <= n_clips, (
-        f"Processed {len(processed_clips)} clips but only {n_clips} exist"
+    # The clip during which the job was cancelled finishes; no later clip starts
+    assert len(processed_clips) == cancel_after + 1, (
+        f"Processed {len(processed_clips)} clips; cancellation after clip "
+        f"{cancel_after + 1} should have stopped the batch"
     )
 
 

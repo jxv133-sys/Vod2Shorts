@@ -485,8 +485,33 @@ class TestConfirmationEndpoint:
         with web_server._formatting_jobs_lock:
             assert data["job_id"] in web_server._formatting_jobs
 
-    def test_invalid_placement_out_of_bounds_returns_400(self, client, tmp_path):
-        """Placement extending beyond frame bounds returns 400."""
+    def test_placement_overflowing_frame_is_clamped(self, client, tmp_path):
+        """Placement extending beyond the frame is clamped to fit (201)."""
+        import web_server
+
+        session_id, _ = _create_session(client, tmp_path)
+
+        with patch.object(web_server._formatting_job_queue, "put"):
+            resp = client.post(
+                "/api/mini-editor/confirm",
+                json={
+                    "session_id": session_id,
+                    "facecam_region": {
+                        "x": 1900, "y": 50, "width": 400, "height": 300,  # x+w > 1920
+                        "corner": "top-right", "confidence": 0.85,
+                    },
+                },
+                content_type="application/json",
+            )
+
+        assert resp.status_code == 201
+        job_id = json.loads(resp.data)["job_id"]
+        with web_server._formatting_jobs_lock:
+            region = web_server._formatting_jobs[job_id].facecam_region
+        assert (region.x, region.width) == (1900, 20)
+
+    def test_placement_starting_outside_frame_returns_400(self, client, tmp_path):
+        """Placement that starts outside the frame cannot be clamped: 400."""
         session_id, _ = _create_session(client, tmp_path)
 
         resp = client.post(
@@ -494,8 +519,8 @@ class TestConfirmationEndpoint:
             json={
                 "session_id": session_id,
                 "facecam_region": {
-                    "x": 1900, "y": 50, "width": 400, "height": 300,  # x+w > 1920
-                    "corner": "top-right", "confidence": 0.85,
+                    "x": 50, "y": 1080, "width": 400, "height": 300,  # y == frame height
+                    "corner": "bottom-left", "confidence": 0.85,
                 },
             },
             content_type="application/json",
@@ -503,8 +528,7 @@ class TestConfirmationEndpoint:
 
         assert resp.status_code == 400
         data = json.loads(resp.data)
-        assert "error" in data
-        assert data["error"] is not None
+        assert data["error"]
 
     def test_job_stored_in_formatting_jobs(self, client, tmp_path):
         """Confirmed job is stored in _formatting_jobs dict."""
@@ -534,26 +558,27 @@ class TestConfirmationEndpoint:
             assert job.status == "queued"
             assert job.clips_total == 2
 
-    def test_area_too_small_returns_400(self, client, tmp_path):
-        """Region with area fraction below minimum returns 400."""
+    def test_small_area_is_allowed(self, client, tmp_path):
+        """Region below the 4% detection threshold is accepted (warning only)."""
+        import web_server
+
         session_id, _ = _create_session(client, tmp_path)
 
         # 10x10 region in 1920x1080 frame = 0.0000482 fraction (way below 4%)
-        resp = client.post(
-            "/api/mini-editor/confirm",
-            json={
-                "session_id": session_id,
-                "facecam_region": {
-                    "x": 0, "y": 0, "width": 10, "height": 10,
-                    "corner": "top-left", "confidence": 0.5,
+        with patch.object(web_server._formatting_job_queue, "put"):
+            resp = client.post(
+                "/api/mini-editor/confirm",
+                json={
+                    "session_id": session_id,
+                    "facecam_region": {
+                        "x": 0, "y": 0, "width": 10, "height": 10,
+                        "corner": "top-left", "confidence": 0.5,
+                    },
                 },
-            },
-            content_type="application/json",
-        )
+                content_type="application/json",
+            )
 
-        assert resp.status_code == 400
-        data = json.loads(resp.data)
-        assert "too small" in data["error"].lower() or "minimum" in data["error"].lower()
+        assert resp.status_code == 201
 
 
 # ---------------------------------------------------------------------------

@@ -1269,7 +1269,9 @@ def score_segments(
                 # Boost audio score for high-energy emotions
                 if emotion.emotion in ["laughter", "scream", "excitement"]:
                     boost = 1.0 + config.emotion_boost_multiplier * emotion.confidence
-                    audio_scores[i] *= boost
+                    # Audio scores are normalized to [0, 1]; keep them there
+                    # (same cap as the hook boost on text scores below).
+                    audio_scores[i] = min(1.0, audio_scores[i] * boost)
                     
                     logger.info(
                         "[Scorer] Emotion detected at %.1fs: %s (confidence=%.2f, boost=%.2fx)",

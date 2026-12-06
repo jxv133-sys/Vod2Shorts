@@ -1,12 +1,11 @@
-openai-whisper==20231117
-faster-whisper==1.2.1
-hypothesis==6.112.2
-pytest==8.3.4
-numpy==1.26.4
-scipy==1.13.1
-requests==2.32.3
-Pillow==12.2.0
-flask==3.1.1
-librosa==0.10.1
+# Runtime dependencies (CLI, GUI, web server, Docker image).
+# Lower bounds are the versions this project was originally pinned to;
+# the test suite also passes with the latest releases (Python 3.11-3.13).
+faster-whisper>=1.2.1
+numpy>=1.26.4
+scipy>=1.13.1
+requests>=2.32.3
+Pillow>=12.2.0
+flask>=3.1.1
+librosa>=0.10.1
 yt-dlp>=2024.1.0
-sentence-transformers>=2.2.0

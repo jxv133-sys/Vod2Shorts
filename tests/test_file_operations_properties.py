@@ -300,7 +300,7 @@ def test_property_18_filter_chain_includes_audio_copy(src_w, src_h, region):
     filter_str = _build_vertical_filter(src_w, src_h, region, layout)
 
     assert "[canvas]" in filter_str, "Filter missing canvas stage"
-    assert "[facecam_scaled]" in filter_str, "Filter missing facecam_scaled stage"
+    assert "[facecam]" in filter_str, "Filter missing facecam stage"
     assert "[with_facecam]" in filter_str, "Filter missing overlay stage"
 
 

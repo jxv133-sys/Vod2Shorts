@@ -338,130 +338,135 @@ class TestURLValidation:
             extract_clips(config, [clip], "/fake/video.mp4")
 
 
-class TestTrimClipSilence:
-    """Tests for trim_clip_silence()."""
+class TestComputeSilenceTrim:
+    """Pure trimming logic: only silence at the clip edges is removed."""
 
-    def test_replaces_original_when_trimmed_duration_above_min(self, tmp_path):
-        """Replaces the original clip when trimmed duration >= min_clip_duration."""
-        from pipeline.clip_extractor import trim_clip_silence
+    def test_no_silence_keeps_everything(self):
+        from pipeline.clip_extractor import compute_silence_trim
+        assert compute_silence_trim([], 30.0) == (0.0, 30.0)
+
+    def test_leading_silence_trimmed_keeping_half_second(self):
+        from pipeline.clip_extractor import compute_silence_trim
+        assert compute_silence_trim([(0.0, 3.0)], 30.0) == (2.5, 30.0)
+
+    def test_trailing_silence_trimmed_keeping_half_second(self):
+        from pipeline.clip_extractor import compute_silence_trim
+        assert compute_silence_trim([(26.0, 30.0)], 30.0) == (0.0, 26.5)
+
+    def test_trailing_silence_without_end_time(self):
+        from pipeline.clip_extractor import compute_silence_trim
+        assert compute_silence_trim([(26.0, None)], 30.0) == (0.0, 26.5)
+
+    def test_mid_clip_pause_is_not_trimmed(self):
+        """Regression: silenceremove(stop_periods=1) used to cut the clip at
+        the first pause; a pause in the middle must be kept."""
+        from pipeline.clip_extractor import compute_silence_trim
+        assert compute_silence_trim([(10.0, 12.0)], 30.0) == (0.0, 30.0)
+
+    def test_both_edges(self):
+        from pipeline.clip_extractor import compute_silence_trim
+        assert compute_silence_trim([(0.0, 2.0), (10.0, 11.0), (28.0, 30.0)], 30.0) == (1.5, 28.5)
+
+    def test_fully_silent_clip_is_left_alone(self):
+        from pipeline.clip_extractor import compute_silence_trim
+        assert compute_silence_trim([(0.0, None)], 30.0) == (0.0, 30.0)
+
+
+class TestDetectSilences:
+    """Parsing of FFmpeg silencedetect output."""
+
+    def test_parses_pairs_and_open_silence(self):
+        from pipeline.clip_extractor import _detect_silences
+
+        stderr = (
+            "[silencedetect @ 0x1] silence_start: 0\n"
+            "[silencedetect @ 0x1] silence_end: 1.5 | silence_duration: 1.5\n"
+            "[silencedetect @ 0x1] silence_start: 27.25\n"
+        )
+        with patch("subprocess.run", return_value=completed(0, stderr=stderr)) as mock_run:
+            result = _detect_silences("/fake/video.mp4", 100.0, 30.0)
+
+        assert result == [(0.0, 1.5), (27.25, None)]
+        cmd = mock_run.call_args[0][0]
+        # Audio-only analysis of the clip window
+        assert cmd[cmd.index("-ss") + 1] == "100.0"
+        assert cmd[cmd.index("-t") + 1] == "30.0"
+        assert "-vn" in cmd
+
+    def test_returns_none_on_ffmpeg_failure(self):
+        from pipeline.clip_extractor import _detect_silences
+
+        with patch("subprocess.run", return_value=completed(1, stderr="boom")):
+            assert _detect_silences("/fake/video.mp4", 0.0, 30.0) is None
+
+
+class TestTrimClipWindow:
+    """trim_clip_window() moves the clip boundaries before encoding."""
+
+    def test_moves_boundaries(self, tmp_path):
+        from pipeline.clip_extractor import trim_clip_window
 
         config = make_config(tmp_path)
         config.min_clip_duration = 20.0
-        clip_path = str(tmp_path / "clip_1_10s.mp4")
-        open(clip_path, "w").close()  # create dummy file
+        clip = make_clip(rank=1, start=100.0, end=140.0)
+        with patch("pipeline.clip_extractor._detect_silences", return_value=[(0.0, 3.0), (36.0, None)]):
+            trim_clip_window(config, clip, "/fake/video.mp4")
 
-        with patch("subprocess.run") as mock_run, \
-             patch("os.replace") as mock_replace, \
-             patch("pipeline.clip_extractor._probe_duration") as mock_probe:
-            mock_run.return_value = completed(0)
-            # original duration, then trimmed duration
-            mock_probe.side_effect = [25.0, 22.0]
-            result = trim_clip_silence(clip_path, config, clip_rank=1)
+        assert clip.start == pytest.approx(102.5)
+        assert clip.end == pytest.approx(136.5)
 
-        mock_replace.assert_called_once()
-        assert result == clip_path
-
-    def test_keeps_original_when_trimmed_below_min_clip_duration(self, tmp_path):
-        """Keeps original clip when trimmed duration < min_clip_duration."""
-        from pipeline.clip_extractor import trim_clip_silence
+    def test_skips_when_result_below_min_duration(self, tmp_path):
+        from pipeline.clip_extractor import trim_clip_window
 
         config = make_config(tmp_path)
         config.min_clip_duration = 30.0
-        clip_path = str(tmp_path / "clip_1_10s.mp4")
-        open(clip_path, "w").close()
+        clip = make_clip(rank=1, start=100.0, end=140.0)
+        with patch("pipeline.clip_extractor._detect_silences", return_value=[(0.0, 15.0)]):
+            trim_clip_window(config, clip, "/fake/video.mp4")
 
-        trimmed_path = str(tmp_path / "clip_1_10s_trimmed.mp4")
-        open(trimmed_path, "w").close()
+        assert (clip.start, clip.end) == (100.0, 140.0)
 
-        with patch("subprocess.run") as mock_run, \
-             patch("pipeline.clip_extractor._probe_duration") as mock_probe:
-            mock_run.return_value = completed(0)
-            # trimmed duration is below min_clip_duration
-            mock_probe.side_effect = [25.0, 15.0]
-            result = trim_clip_silence(clip_path, config, clip_rank=1)
-
-        # Original path returned unchanged
-        assert result == clip_path
-        # Trimmed file should be removed
-        assert not os.path.exists(trimmed_path)
-
-    def test_returns_original_when_ffmpeg_fails(self, tmp_path):
-        """Returns original path when ffmpeg silenceremove fails."""
-        from pipeline.clip_extractor import trim_clip_silence
+    def test_keeps_clip_when_detection_fails(self, tmp_path):
+        from pipeline.clip_extractor import trim_clip_window
 
         config = make_config(tmp_path)
-        config.min_clip_duration = 20.0
-        clip_path = str(tmp_path / "clip_1_10s.mp4")
-        open(clip_path, "w").close()
+        clip = make_clip(rank=1, start=100.0, end=140.0)
+        with patch("pipeline.clip_extractor._detect_silences", return_value=None):
+            trim_clip_window(config, clip, "/fake/video.mp4")
+        assert (clip.start, clip.end) == (100.0, 140.0)
 
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = completed(1, stderr="ffmpeg error")
-            result = trim_clip_silence(clip_path, config, clip_rank=1)
-
-        assert result == clip_path
-
-    def test_returns_original_when_probe_fails(self, tmp_path):
-        """Returns original path when ffprobe cannot determine trimmed duration."""
-        from pipeline.clip_extractor import trim_clip_silence
-
-        config = make_config(tmp_path)
-        config.min_clip_duration = 20.0
-        clip_path = str(tmp_path / "clip_1_10s.mp4")
-        open(clip_path, "w").close()
-
-        trimmed_path = str(tmp_path / "clip_1_10s_trimmed.mp4")
-        open(trimmed_path, "w").close()
-
-        with patch("subprocess.run") as mock_run, \
-             patch("pipeline.clip_extractor._probe_duration", return_value=None):
-            mock_run.return_value = completed(0)
-            result = trim_clip_silence(clip_path, config, clip_rank=1)
-
-        assert result == clip_path
-
-    def test_returns_original_on_unexpected_exception(self, tmp_path):
-        """Returns original path gracefully when an unexpected exception occurs."""
-        from pipeline.clip_extractor import trim_clip_silence
-
-        config = make_config(tmp_path)
-        config.min_clip_duration = 20.0
-        clip_path = str(tmp_path / "clip_1_10s.mp4")
-        open(clip_path, "w").close()
-
-        with patch("subprocess.run", side_effect=OSError("no ffmpeg")):
-            result = trim_clip_silence(clip_path, config, clip_rank=1)
-
-        assert result == clip_path
+        with patch("pipeline.clip_extractor._detect_silences", side_effect=OSError("no ffmpeg")):
+            trim_clip_window(config, clip, "/fake/video.mp4")
+        assert (clip.start, clip.end) == (100.0, 140.0)
 
     def test_trim_silence_disabled_skips_trim(self, tmp_path):
-        """When config.trim_silence=False, trim_clip_silence is not called during extraction."""
+        """When config.trim_silence=False, no silence detection runs."""
         config = make_config(tmp_path)
         config.trim_silence = False
         clip = make_clip(rank=1, start=10.0, end=40.0)
 
         with patch("subprocess.run") as mock_run, \
-             patch("pipeline.clip_extractor.trim_clip_silence") as mock_trim:
-            mock_run.side_effect = [
-                completed(0),                    # ffmpeg stream-copy
-                completed(0, stdout="30.0\n"),   # ffprobe
-            ]
+             patch("pipeline.clip_extractor.trim_clip_window") as mock_trim:
+            mock_run.return_value = completed(0)
             extract_clips(config, [clip], "/fake/video.mp4")
 
         mock_trim.assert_not_called()
 
-    def test_trim_silence_enabled_calls_trim(self, tmp_path):
-        """When config.trim_silence=True, trim_clip_silence is called after extraction."""
+    def test_trim_happens_before_encoding(self, tmp_path):
+        """The encode uses the trimmed start/duration, and the filename the
+        trimmed start, so subtitles (timed from clip.start) stay aligned."""
         config = make_config(tmp_path)
         config.trim_silence = True
+        config.min_clip_duration = 20.0
         clip = make_clip(rank=1, start=10.0, end=40.0)
 
         with patch("subprocess.run") as mock_run, \
-             patch("pipeline.clip_extractor.trim_clip_silence") as mock_trim:
-            mock_run.side_effect = [
-                completed(0),                    # ffmpeg stream-copy
-                completed(0, stdout="30.0\n"),   # ffprobe
-            ]
-            mock_trim.return_value = str(tmp_path / "output" / "clip_1_10s.mp4")
-            extract_clips(config, [clip], "/fake/video.mp4")
+             patch("pipeline.clip_extractor._detect_silences", return_value=[(0.0, 4.0)]):
+            mock_run.return_value = completed(0)
+            paths = extract_clips(config, [clip], "/fake/video.mp4")
 
-        mock_trim.assert_called_once()
+        cmd = mock_run.call_args_list[-1][0][0]
+        assert float(cmd[cmd.index("-ss") + 1]) == pytest.approx(13.5)
+        assert float(cmd[cmd.index("-t") + 1]) == pytest.approx(26.5)
+        assert paths[0].endswith("clip_1_13s.mp4")
+        assert clip.start == pytest.approx(13.5)

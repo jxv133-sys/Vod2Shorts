@@ -9,10 +9,31 @@ word overlap (Jaccard similarity) to detect clips with similar meanings.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import threading
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pipeline.models import Clip, Transcript
+
+_DEFAULT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+# Loaded models, keyed by model name.  Loading takes seconds, and
+# deduplicate_semantic() compares every pair of clips, so the model must be
+# loaded once per process, not once per comparison.
+_MODEL_CACHE: dict[str, Any] = {}
+_MODEL_CACHE_LOCK = threading.Lock()
+
+
+def _get_model(model_name: str = _DEFAULT_MODEL) -> Any:
+    """Return a cached SentenceTransformer, loading it on first use."""
+    from sentence_transformers import SentenceTransformer
+
+    with _MODEL_CACHE_LOCK:
+        model = _MODEL_CACHE.get(model_name)
+        if model is None:
+            model = SentenceTransformer(model_name)
+            _MODEL_CACHE[model_name] = model
+        return model
 
 
 def compute_semantic_similarity(
@@ -39,8 +60,16 @@ def compute_semantic_similarity(
         ImportError: If sentence-transformers is not installed
         RuntimeError: If model loading or encoding fails
     """
+    # Extract transcript text for each clip
+    text_a = _extract_clip_text(clip_a, transcript)
+    text_b = _extract_clip_text(clip_b, transcript)
+    
+    # Handle empty text cases (no model or package needed for these)
+    if not text_a.strip() or not text_b.strip():
+        return 0.0
+    
     try:
-        from sentence_transformers import SentenceTransformer
+        import sentence_transformers  # noqa: F401
         import numpy as np
     except ImportError as e:
         raise ImportError(
@@ -50,17 +79,9 @@ def compute_semantic_similarity(
     
     # Load model (cached after first call)
     try:
-        model = SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')
+        model = _get_model()
     except Exception as e:
         raise RuntimeError(f"Failed to load sentence-transformers model: {e}") from e
-    
-    # Extract transcript text for each clip
-    text_a = _extract_clip_text(clip_a, transcript)
-    text_b = _extract_clip_text(clip_b, transcript)
-    
-    # Handle empty text cases
-    if not text_a.strip() or not text_b.strip():
-        return 0.0
     
     # Encode texts to embeddings
     try:

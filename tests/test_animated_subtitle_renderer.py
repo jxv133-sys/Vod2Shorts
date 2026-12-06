@@ -183,7 +183,8 @@ class TestGenerateAssFileBubbleStyle:
         )
         content = read_ass_file(output_path)
         dialogue_lines = get_dialogue_lines(content)
-        assert r"\t(0,80" in dialogue_lines[0]
+        # First word is spoken at t=0: it appears, highlights and grows over 50 cs
+        assert r"\t(0,50," in dialogue_lines[0]
 
 
 class TestGenerateAssFilePopupStyle:
@@ -192,7 +193,7 @@ class TestGenerateAssFilePopupStyle:
     def setup_method(self):
         self.renderer = AnimatedSubtitleRenderer()
 
-    def test_popup_fad_tag_present(self, tmp_path):
+    def test_popup_words_start_hidden_and_fade_in(self, tmp_path):
         output_path = str(tmp_path / "test.ass")
         self.renderer.generate_ass_file(
             srt_entries=[make_entry()],
@@ -206,9 +207,10 @@ class TestGenerateAssFilePopupStyle:
         content = read_ass_file(output_path)
         dialogue_lines = get_dialogue_lines(content)
         assert len(dialogue_lines) == 1
-        assert r"\fad(80,0)" in dialogue_lines[0]
+        # Each word starts invisible and pops in over 80 cs when spoken
+        assert r"{\alpha&HFF&\t(0,80,\alpha&H00&" in dialogue_lines[0]
 
-    def test_popup_scale_zero_tags_present(self, tmp_path):
+    def test_popup_full_scale_tags_present(self, tmp_path):
         output_path = str(tmp_path / "test.ass")
         self.renderer.generate_ass_file(
             srt_entries=[make_entry()],
@@ -221,7 +223,7 @@ class TestGenerateAssFilePopupStyle:
         )
         content = read_ass_file(output_path)
         dialogue_lines = get_dialogue_lines(content)
-        assert r"\fscx0\fscy0" in dialogue_lines[0]
+        assert r"\fscx100\fscy100" in dialogue_lines[0]
 
 
 class TestGenerateAssFileHighlightStyle:
@@ -230,7 +232,7 @@ class TestGenerateAssFileHighlightStyle:
     def setup_method(self):
         self.renderer = AnimatedSubtitleRenderer()
 
-    def test_highlight_3c_tag_present(self, tmp_path):
+    def test_highlight_colour_tag_present(self, tmp_path):
         output_path = str(tmp_path / "test.ass")
         self.renderer.generate_ass_file(
             srt_entries=[make_entry()],
@@ -244,7 +246,8 @@ class TestGenerateAssFileHighlightStyle:
         content = read_ass_file(output_path)
         dialogue_lines = get_dialogue_lines(content)
         assert len(dialogue_lines) == 1
-        assert r"\3c" in dialogue_lines[0]
+        # Spoken word switches to the highlight colour (config default: yellow)
+        assert r"\1c&H0000FFFF" in dialogue_lines[0]
 
     def test_highlight_bord6_tag_present(self, tmp_path):
         output_path = str(tmp_path / "test.ass")
@@ -385,14 +388,14 @@ class TestGenerateAssFileInvalidTimingEntries:
         dialogue_lines = get_dialogue_lines(content)
         # Only 3 valid entries should appear
         assert len(dialogue_lines) == 3
-        # Valid entries' text should be present (uppercased)
+        # Valid entries' words should be present (uppercased; each word is
+        # wrapped in its own animation tags, so check word by word)
         full_content = "\n".join(dialogue_lines)
-        assert "VALID ONE" in full_content
-        assert "VALID TWO" in full_content
-        assert "VALID THREE" in full_content
+        for word in ("ONE", "TWO", "THREE"):
+            assert word in full_content
         # Invalid entries' text should NOT be present
-        assert "INVALID EQUAL" not in full_content
-        assert "INVALID NEGATIVE START" not in full_content
+        for word in ("INVALID", "EQUAL", "NEGATIVE", "GT"):
+            assert word not in full_content
         assert "INVALID START GT END" not in full_content
 
 
@@ -652,26 +655,13 @@ def test_property_12_text_always_uppercased(text, style):
         f"Expected 1 Dialogue line for valid entry, got {len(dialogue_lines)}"
     )
 
-    # The uppercased, escaped text should appear in the Dialogue line
-    # For KARAOKE style, text is split into words and reassembled with \k tags,
-    # so whitespace may be normalized. Check that each word appears in the line.
-    upper_text = text.upper()
-    if style == SubtitleStyle.KARAOKE:
-        # KARAOKE splits by words, so check each word appears
-        words = upper_text.split()
-        if words:
-            for word in words:
-                escaped_word = escape_ass_text(word)
-                assert escaped_word in dialogue_lines[0], (
-                    f"Expected word {escaped_word!r} in KARAOKE Dialogue line: {dialogue_lines[0]!r}"
-                )
-        else:
-            # Empty text after split — just check the line exists (already asserted above)
-            pass
-    else:
-        expected_text = escape_ass_text(upper_text)
-        assert expected_text in dialogue_lines[0], (
-            f"Expected uppercased text {expected_text!r} in Dialogue line: {dialogue_lines[0]!r}"
+    # Every style renders word by word (each word gets its own animation
+    # tags), so whitespace is normalized: check that each uppercased, escaped
+    # word appears in the line.
+    for word in text.upper().split():
+        escaped_word = escape_ass_text(word)
+        assert escaped_word in dialogue_lines[0], (
+            f"Expected word {escaped_word!r} in {style.value} Dialogue line: {dialogue_lines[0]!r}"
         )
 
 

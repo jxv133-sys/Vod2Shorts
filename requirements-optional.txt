@@ -1,0 +1,9 @@
+# Optional extras (each pulls in PyTorch, several GB) — not needed to run
+# the pipeline, so they are kept out of requirements.txt and the Docker image.
+#
+# Semantic deduplication of clips (pipeline/semantic_dedup.py; not yet wired
+# into clip selection). Downloads all-MiniLM-L6-v2 from Hugging Face on first use.
+sentence-transformers>=2.2.0
+#
+# Fallback transcriber, used only if faster-whisper is not installed.
+openai-whisper>=20231117

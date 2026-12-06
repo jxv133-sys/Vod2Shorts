@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -164,16 +165,16 @@ def _build_vertical_filter(
     facecam_target_w = layout.facecam_width
     facecam_target_h = layout.facecam_height
     
-    crop_w = facecam_region.width
-    crop_h = facecam_region.height
+    fc_w = facecam_region.width
+    fc_h = facecam_region.height
     
     # Calculate scale dimensions to fit within target while preserving aspect ratio
     scale_w = facecam_target_w
-    scale_h = round(crop_h * facecam_target_w / crop_w) if crop_w > 0 else facecam_target_h
+    scale_h = round(fc_h * facecam_target_w / fc_w) if fc_w > 0 else facecam_target_h
     
     if scale_h > facecam_target_h:
         scale_h = facecam_target_h
-        scale_w = round(crop_w * facecam_target_h / crop_h) if crop_h > 0 else facecam_target_w
+        scale_w = round(fc_w * facecam_target_h / fc_h) if fc_h > 0 else facecam_target_w
     
     # Centre horizontally within the facecam region
     overlay_x = layout.facecam_x + (facecam_target_w - scale_w) // 2
@@ -288,6 +289,8 @@ class VerticalFormatter:
         
         # Map output label based on whether we're burning subtitles
         video_output_label = "[with_facecam]"
+        # Private scratch dir for the generated .ass file; removed after encoding
+        subtitle_tmp_dir: str | None = None
         
         if burn_subtitles and transcript is not None and clip_start < clip_end:
             # Generate subtitles for this clip's time range
@@ -340,17 +343,21 @@ class VerticalFormatter:
             if srt_entries:
                 # Generate ASS subtitle filter
                 renderer = AnimatedSubtitleRenderer()
-                work_dir = os.path.dirname(output_path)
-                
-                subtitle_filter = renderer.build_subtitle_filter(
-                    srt_entries=srt_entries,
-                    style=subtitle_style,
-                    canvas_width=canvas_layout.canvas_width,
-                    canvas_height=canvas_layout.canvas_height,
-                    gameplay_region_top=canvas_layout.gameplay_y,
-                    config=config,
-                    work_dir=work_dir,
-                )
+                subtitle_tmp_dir = tempfile.mkdtemp(prefix="vertical_subs_")
+
+                try:
+                    subtitle_filter = renderer.build_subtitle_filter(
+                        srt_entries=srt_entries,
+                        style=subtitle_style,
+                        canvas_width=canvas_layout.canvas_width,
+                        canvas_height=canvas_layout.canvas_height,
+                        gameplay_region_top=canvas_layout.gameplay_y,
+                        config=config,
+                        work_dir=subtitle_tmp_dir,
+                    )
+                except Exception:
+                    shutil.rmtree(subtitle_tmp_dir, ignore_errors=True)
+                    raise
                 
                 # Append subtitle filter to the filter chain
                 filter_complex += ";" + subtitle_filter.filter_str
@@ -390,7 +397,11 @@ class VerticalFormatter:
         logger.info("Encoding vertical clip: %s → %s", clip_path, output_path)
         logger.debug("FFmpeg command: %s", " ".join(cmd))
 
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True)
+        finally:
+            if subtitle_tmp_dir is not None:
+                shutil.rmtree(subtitle_tmp_dir, ignore_errors=True)
         if result.returncode != 0:
             raise subprocess.CalledProcessError(
                 result.returncode, cmd, result.stdout, result.stderr

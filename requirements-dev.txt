@@ -1,0 +1,4 @@
+# Test dependencies: pip install -r requirements-dev.txt
+-r requirements.txt
+pytest>=8.3.4
+hypothesis>=6.112.2

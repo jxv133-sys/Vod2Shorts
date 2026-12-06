@@ -156,8 +156,8 @@ class TestRunPipelineStageOrdering:
              patch("main.transcribe", mock_transcribe), \
              patch("main.score_segments", return_value=scored), \
              patch("main.select_clips", return_value=clips), \
-             patch("main.extract_clips", return_value=["clip.mp4"]), \
-             patch("main.generate_subtitles", return_value=["clip.mp4"]), \
+             patch("main.extract_clips", return_value=[str(tmp_path / "clip.mp4")]), \
+             patch("main.generate_subtitles", return_value=[str(tmp_path / "clip.mp4")]), \
              patch("main._get_video_duration", return_value=300.0):
 
             m.run_pipeline("/fake/video.mp4", config)

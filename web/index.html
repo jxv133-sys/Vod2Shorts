@@ -2304,9 +2304,10 @@ async function loadHorizontalPreview(clipPath) {
     video.crossOrigin = 'anonymous';
     video.preload = 'metadata';
     
-    // Build the video URL (assuming clips are served from /output/)
-    const clipName = clipPath.split('/').pop();
-    const videoUrl = `/output/${clipName}`;
+    // Stream the clip through the job API so it works whatever folder the
+    // job wrote its clips to.
+    const clipIndex = Math.max(0, editorState.clipPaths.indexOf(clipPath));
+    const videoUrl = `/api/jobs/${editorState.jobId}/clips/${clipIndex}/download`;
     
     console.log('[Horizontal Preview] Loading video from:', videoUrl);
     

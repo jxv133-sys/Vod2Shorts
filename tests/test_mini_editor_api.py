@@ -917,89 +917,69 @@ class TestConfirmPlacementEndpoint:
         data = json.loads(response.data)
         assert "Session not found" in data["error"]
 
-    def test_confirm_region_extends_beyond_frame_width(self, client, tmp_path):
-        """Test confirm rejects region that extends beyond frame width."""
-        session_id = self._make_session(client, tmp_path, frame_width=1920, frame_height=1080)
-
-        response = client.post(
+    def _confirm(self, client, session_id, region):
+        return client.post(
             "/api/mini-editor/confirm",
-            json={
-                "session_id": session_id,
-                "facecam_region": {
-                    "x": 1800,
-                    "y": 50,
-                    "width": 200,   # 1800 + 200 = 2000 > 1920
-                    "height": 200,
-                    "corner": "top-right",
-                    "confidence": 0.5,
-                },
-            },
+            json={"session_id": session_id, "facecam_region": region},
             content_type="application/json",
         )
-        assert response.status_code == 400
-        data = json.loads(response.data)
-        assert "frame width" in data["error"].lower() or "width" in data["error"].lower()
 
-    def test_confirm_region_extends_beyond_frame_height(self, client, tmp_path):
-        """Test confirm rejects region that extends beyond frame height."""
+    def _queued_region(self, response):
+        import web_server
+        job_id = json.loads(response.data)["job_id"]
+        with web_server._formatting_jobs_lock:
+            return web_server._formatting_jobs[job_id].facecam_region
+
+    def test_confirm_region_extends_beyond_frame_width_is_clamped(self, client, tmp_path):
+        """A region overflowing the frame width is clamped to fit, not rejected."""
         session_id = self._make_session(client, tmp_path, frame_width=1920, frame_height=1080)
+        response = self._confirm(client, session_id, {
+            "x": 1800, "y": 50, "width": 200, "height": 200,   # 1800 + 200 = 2000 > 1920
+            "corner": "top-right", "confidence": 0.5,
+        })
+        assert response.status_code == 201
+        region = self._queued_region(response)
+        assert (region.x, region.width) == (1800, 120)
 
-        response = client.post(
-            "/api/mini-editor/confirm",
-            json={
-                "session_id": session_id,
-                "facecam_region": {
-                    "x": 100,
-                    "y": 900,
-                    "width": 200,
-                    "height": 300,   # 900 + 300 = 1200 > 1080
-                    "corner": "bottom-right",
-                    "confidence": 0.5,
-                },
-            },
-            content_type="application/json",
-        )
-        assert response.status_code == 400
-        data = json.loads(response.data)
-        assert "frame height" in data["error"].lower() or "height" in data["error"].lower()
-
-    def test_confirm_region_too_small(self, client, tmp_path):
-        """Test confirm rejects region with area fraction below 4%."""
+    def test_confirm_region_extends_beyond_frame_height_is_clamped(self, client, tmp_path):
+        """A region overflowing the frame height is clamped to fit, not rejected."""
         session_id = self._make_session(client, tmp_path, frame_width=1920, frame_height=1080)
-        # 1920*1080 = 2,073,600; 4% = 82,944; 10x10 = 100 << 82,944
-        response = client.post(
-            "/api/mini-editor/confirm",
-            json={
-                "session_id": session_id,
-                "facecam_region": {
-                    "x": 0, "y": 0, "width": 10, "height": 10,
-                    "corner": "top-left", "confidence": 0.5,
-                },
-            },
-            content_type="application/json",
-        )
-        assert response.status_code == 400
-        data = json.loads(response.data)
-        assert "too small" in data["error"].lower() or "minimum" in data["error"].lower()
+        response = self._confirm(client, session_id, {
+            "x": 100, "y": 900, "width": 200, "height": 300,   # 900 + 300 = 1200 > 1080
+            "corner": "bottom-right", "confidence": 0.5,
+        })
+        assert response.status_code == 201
+        region = self._queued_region(response)
+        assert (region.y, region.height) == (900, 180)
 
-    def test_confirm_region_too_large(self, client, tmp_path):
-        """Test confirm rejects region with area fraction above 30%."""
+    def test_confirm_region_starting_outside_frame_rejected(self, client, tmp_path):
+        """A region that starts outside the frame cannot be clamped: 400."""
         session_id = self._make_session(client, tmp_path, frame_width=1920, frame_height=1080)
-        # 30% of 1920*1080 = 622,080; 900*700 = 630,000 > 622,080
-        response = client.post(
-            "/api/mini-editor/confirm",
-            json={
-                "session_id": session_id,
-                "facecam_region": {
-                    "x": 0, "y": 0, "width": 900, "height": 700,
-                    "corner": "top-left", "confidence": 0.5,
-                },
-            },
-            content_type="application/json",
-        )
+        response = self._confirm(client, session_id, {
+            "x": 2000, "y": 50, "width": 200, "height": 200,
+            "corner": "top-right", "confidence": 0.5,
+        })
         assert response.status_code == 400
-        data = json.loads(response.data)
-        assert "too large" in data["error"].lower() or "maximum" in data["error"].lower()
+        assert "outside" in json.loads(response.data)["error"].lower()
+
+    def test_confirm_small_region_allowed(self, client, tmp_path):
+        """Regions below the 4% detection threshold are accepted (warning only):
+        users confirm whatever they see in the preview."""
+        session_id = self._make_session(client, tmp_path, frame_width=1920, frame_height=1080)
+        response = self._confirm(client, session_id, {
+            "x": 0, "y": 0, "width": 10, "height": 10,
+            "corner": "top-left", "confidence": 0.5,
+        })
+        assert response.status_code == 201
+
+    def test_confirm_large_region_allowed(self, client, tmp_path):
+        """Regions above the 30% detection threshold are accepted (warning only)."""
+        session_id = self._make_session(client, tmp_path, frame_width=1920, frame_height=1080)
+        response = self._confirm(client, session_id, {
+            "x": 0, "y": 0, "width": 900, "height": 700,
+            "corner": "top-left", "confidence": 0.5,
+        })
+        assert response.status_code == 201
 
     def test_confirm_clears_undo_redo_history(self, client, tmp_path):
         """Test that confirming clears the undo/redo history."""

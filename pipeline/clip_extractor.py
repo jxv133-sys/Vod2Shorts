@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import os
+import re
 import subprocess
 import time
 
@@ -16,78 +17,138 @@ from pipeline.models import Clip
 logger = logging.getLogger(__name__)
 
 
-def trim_clip_silence(clip_path: str, config: Config, clip_rank: int = 0) -> str:
-    """Trim leading/trailing silence from a clip using ffmpeg silenceremove.
-    
-    Note: This function re-encodes audio which can sometimes cause issues.
-    Consider disabling silence trimming if audio problems occur.
+# Silence trimming: silence quieter than this, lasting at least
+# _SILENCE_MIN_DURATION, at the very start or end of a clip is cut down to
+# _SILENCE_KEEP seconds.
+_SILENCE_THRESHOLD_DB = -50
+_SILENCE_MIN_DURATION = 0.5
+_SILENCE_KEEP = 0.5
+_EDGE_TOLERANCE = 0.05  # seconds: how close to an edge counts as "at the edge"
+
+_SILENCE_START_RE = re.compile(r"silence_start:\s*(-?[\d.]+)")
+_SILENCE_END_RE = re.compile(r"silence_end:\s*(-?[\d.]+)")
+
+
+def _detect_silences(
+    video_path: str, start: float, duration: float
+) -> list[tuple[float, float | None]] | None:
+    """Find silent stretches in ``[start, start + duration]`` of the source audio.
+
+    Uses FFmpeg's ``silencedetect`` on the audio only (no video decode), so it
+    is fast.  Times are relative to *start*.  A silence that runs to the end
+    of the window may have no end time (``None``).
+
+    Returns:
+        List of ``(silence_start, silence_end)`` pairs in order, or ``None``
+        if FFmpeg failed.
     """
-    stem, ext = os.path.splitext(clip_path)
-    trimmed_path = f"{stem}_trimmed{ext}"
+    result = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-nostats",
+            "-ss", str(start),
+            "-t", str(duration),
+            "-i", video_path,
+            "-vn",
+            "-af", f"silencedetect=n={_SILENCE_THRESHOLD_DB}dB:d={_SILENCE_MIN_DURATION}",
+            "-f", "null", "-",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
 
+    silences: list[tuple[float, float | None]] = []
+    open_start: float | None = None
+    for line in result.stderr.splitlines():
+        m = _SILENCE_START_RE.search(line)
+        if m:
+            open_start = max(0.0, float(m.group(1)))
+            continue
+        m = _SILENCE_END_RE.search(line)
+        if m and open_start is not None:
+            silences.append((open_start, float(m.group(1))))
+            open_start = None
+    if open_start is not None:
+        silences.append((open_start, None))
+    return silences
+
+
+def compute_silence_trim(
+    silences: list[tuple[float, float | None]],
+    duration: float,
+    keep: float = _SILENCE_KEEP,
+) -> tuple[float, float]:
+    """Return the ``(start, end)`` to keep, relative to the clip window.
+
+    Only silence touching the start or the end of the window is trimmed;
+    pauses in the middle are left alone.  *keep* seconds of silence are kept
+    next to the sound so the cut does not feel abrupt.  If the whole window
+    is silent, nothing is trimmed.
+    """
+    new_start, new_end = 0.0, duration
+    if silences:
+        first_start, first_end = silences[0]
+        if first_start <= _EDGE_TOLERANCE:
+            lead_end = duration if first_end is None else first_end
+            new_start = max(0.0, lead_end - keep)
+
+        last_start, last_end = silences[-1]
+        if last_end is None or last_end >= duration - _EDGE_TOLERANCE:
+            new_end = min(duration, last_start + keep)
+
+    if new_end <= new_start:
+        return 0.0, duration
+    return new_start, new_end
+
+
+def trim_clip_window(config: Config, clip: Clip, video_path: str) -> None:
+    """Shrink ``clip.start``/``clip.end`` to drop leading/trailing silence.
+
+    Runs *before* the clip is encoded, so the video, audio and subtitles
+    (which are timed from ``clip.start``) all move together and the clip is
+    encoded only once.  The trim is skipped when it would leave the clip
+    shorter than ``config.min_clip_duration``, or when silence detection
+    fails.  Mutates *clip* in place.
+    """
+    duration = clip.end - clip.start
+    if duration <= 0:
+        return
     try:
-        result = subprocess.run(
-            [
-                "ffmpeg", "-y",
-                "-i", clip_path,
-                "-af",
-                (
-                    "silenceremove="
-                    "start_periods=1:start_silence=0.5:start_threshold=-50dB:"
-                    "stop_periods=1:stop_silence=0.5:stop_threshold=-50dB"
-                ),
-                "-c:v", "copy",          # don't re-encode video during silence trim
-                "-c:a", "aac", "-b:a", "128k",  # re-encode audio with silenceremove filter
-                "-shortest",             # Ensure audio and video stay in sync
-                "-movflags", "+faststart",
-                trimmed_path,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if result.returncode != 0:
-            logger.warning(
-                "  Clip #%d: silence trim ffmpeg failed — keeping original. stderr: %s",
-                clip_rank, result.stderr.strip(),
-            )
-            return clip_path
+        silences = _detect_silences(video_path, clip.start, duration)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("  Clip #%d: silence detection error — keeping full clip: %s", clip.rank, exc)
+        return
+    if silences is None:
+        logger.warning("  Clip #%d: silence detection failed — keeping full clip", clip.rank)
+        return
 
-        trimmed_duration = _probe_duration(trimmed_path)
-        if trimmed_duration is None:
-            logger.warning("  Clip #%d: could not probe trimmed duration — keeping original", clip_rank)
-            try:
-                os.remove(trimmed_path)
-            except OSError:
-                pass
-            return clip_path
+    rel_start, rel_end = compute_silence_trim(silences, duration)
+    trimmed = rel_end - rel_start
+    if trimmed >= duration - _EDGE_TOLERANCE:
+        return  # nothing worth trimming
+    if trimmed < config.min_clip_duration:
+        logger.info("  Clip #%d: silence trim skipped (would shorten below min_clip_duration)", clip.rank)
+        return
 
-        if trimmed_duration < config.min_clip_duration:
-            logger.info("  Clip #%d: silence trim skipped (would shorten below min_clip_duration)", clip_rank)
-            try:
-                os.remove(trimmed_path)
-            except OSError:
-                pass
-            return clip_path
-
-        original_duration = _probe_duration(clip_path) or 0.0
-        os.replace(trimmed_path, clip_path)
-        logger.info("  Clip #%d: trimmed silence, duration %.1fs → %.1fs",
-                    clip_rank, original_duration, trimmed_duration)
-        return clip_path
-
-    except Exception as exc:
-        logger.warning("  Clip #%d: silence trim error — keeping original: %s", clip_rank, exc)
-        try:
-            os.remove(trimmed_path)
-        except OSError:
-            pass
-        return clip_path
+    old_start, old_end = clip.start, clip.end
+    clip.start = old_start + rel_start
+    clip.end = old_start + rel_end
+    logger.info(
+        "  Clip #%d: trimmed silence, %.1f–%.1fs → %.1f–%.1fs (%.1fs → %.1fs)",
+        clip.rank, old_start, old_end, clip.start, clip.end, duration, trimmed,
+    )
 
 
 def _extract_single_clip(config: Config, clip: Clip, video_path: str) -> tuple[int, str]:
     """Extract a single clip and return ``(clip.rank, output_path)``."""
     t0 = time.time()
+
+    # Trim silence by moving the clip boundaries before encoding (see
+    # trim_clip_window); this also changes the start used in the filename.
+    if config.trim_silence:
+        trim_clip_window(config, clip, video_path)
     
     # Use special naming for audio spike clips (bypassed LLM scoring)
     if clip.is_audio_spike:
@@ -113,9 +174,6 @@ def _extract_single_clip(config: Config, clip: Clip, video_path: str) -> tuple[i
     ]
 
     _run_ffmpeg(extract_cmd, output_path)
-
-    if config.trim_silence:
-        output_path = trim_clip_silence(output_path, config, clip_rank=clip.rank)
 
     file_size_mb = os.path.getsize(output_path) / (1024 * 1024) if os.path.exists(output_path) else 0.0
     logger.info("  Clip #%d: %s (%.2f MB, %.1fs)", clip.rank, output_path, file_size_mb, time.time() - t0)

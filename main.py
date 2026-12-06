@@ -37,7 +37,7 @@ try:
     os.environ.setdefault("SSL_CERT_FILE", certifi.where())
     os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
 except ImportError:
-    os.environ.setdefault("PYTHONHTTPSVERIFY", "0")
+    pass  # Never disable TLS verification; install certifi if downloads fail
 
 from config import Config
 from pipeline.audio_extractor import extract_audio
@@ -237,7 +237,7 @@ def build_config(args: argparse.Namespace, work_dir: str) -> Config:
     return cfg
 
 
-def run_pipeline(video_path: str, config: Config) -> list[str]:
+def run_pipeline(video_path: str, config: Config) -> tuple[list[str], list, list[str]]:
     """Execute the full highlight generation pipeline.
 
     Args:
@@ -245,7 +245,9 @@ def run_pipeline(video_path: str, config: Config) -> list[str]:
         config: Pipeline configuration.
 
     Returns:
-        List of paths to the final exported clip files.
+        ``(final_paths, clips, shorts_paths)``: paths to the exported clip
+        files, the selected Clip objects (same order), and paths to any
+        vertical shorts produced (empty unless ``config.shorts_enabled``).
     """
     # Stage 1: Audio extraction
     wav_path = _run_stage("AudioExtractor", extract_audio, config, video_path)
