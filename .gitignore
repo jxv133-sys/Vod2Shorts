@@ -1,16 +1,21 @@
 # Test footage and large media files
 test-footage/
-output/
 *.mp4
 *.mov
 *.avi
 *.mkv
+*.m4v
+*.webm
 *.wav
+
+# Runtime data (web server uploads/outputs, Ollama model store)
+output/
+uploads/
+ollama_models/
 
 # Python
 __pycache__/
 *.py[cod]
-*.pyo
 .hypothesis/
 .pytest_cache/
 *.egg-info/
@@ -18,6 +23,8 @@ dist/
 build/
 .venv/
 venv/
+.env
 
-# macOS
+# OS / editor
 .DS_Store
+*.swp
