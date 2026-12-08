@@ -335,19 +335,67 @@ def test_settings_patch_validation(client):
     assert resp.status_code == 400
 
 
-def test_cache_listing(client):
+def _cached_vod(server, key, title, size, downloaded_at, index=True):
+    cache_dir = server / "data" / "vod_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / f"{key}.mp4"
+    path.write_bytes(b"x" * size)
+    if index:
+        web_server._store.cache_put({"key": key, "url": f"https://youtu.be/{key}",
+                                     "path": str(path), "title": title, "height": 720,
+                                     "size_bytes": size, "downloaded_at": downloaded_at})
+    return str(path)
+
+
+def test_cache_listing(client, server):
     web_server._store.update_settings({"cache_days": 10})
-    web_server._store.cache_put({"key": "youtube_abc", "url": "https://youtu.be/abc",
-                                 "path": "/x/a.mp4", "title": "A", "height": 720,
-                                 "size_bytes": 1000, "downloaded_at": 100.0})
-    web_server._store.cache_put({"key": "twitchvod_v1", "url": "https://twitch.tv/videos/1",
-                                 "path": "/x/b.mp4", "title": "B", "height": 720,
-                                 "size_bytes": 500, "downloaded_at": 200.0})
+    _cached_vod(server, "youtube_abc", "A", 1000, 100.0)
+    _cached_vod(server, "twitchvod_v1", "B", 500, 200.0)
+    # Indexed but the file is gone: not offered
+    web_server._store.cache_put({"key": "youtube_gone", "url": "u", "path": "/nope/x.mp4",
+                                 "title": "Gone", "height": 720, "size_bytes": 9,
+                                 "downloaded_at": 1.0})
     body = client.get("/api/bot/cache", headers=AUTH).get_json()
     assert body["total_bytes"] == 1500
     a = next(e for e in body["entries"] if e["title"] == "A")
-    assert a == {"title": "A", "url": "https://youtu.be/abc", "size_bytes": 1000,
-                 "downloaded_at": 100.0, "expires_at": 100.0 + 10 * 86400}
+    assert a == {"key": "youtube_abc", "title": "A", "url": "https://youtu.be/youtube_abc",
+                 "size_bytes": 1000, "downloaded_at": 100.0, "expires_at": 100.0 + 10 * 86400}
+    assert "Gone" not in [e["title"] for e in body["entries"]]
+
+
+def test_cache_listing_includes_unindexed_files(client, server):
+    _cached_vod(server, "youtube_loose", "ignored", 300, 0.0, index=False)
+    (server / "data" / "vod_cache" / "youtube_half.part-1234abcd").mkdir()
+    body = client.get("/api/bot/cache", headers=AUTH).get_json()
+    assert [e["key"] for e in body["entries"]] == ["youtube_loose"]
+    assert body["entries"][0]["title"] == "youtube_loose"
+
+
+def test_create_job_from_cached_vod(client, server):
+    path = _cached_vod(server, "youtube_abc", "Big Stream", 1000, time.time())
+    with patch.object(vod_cache, "probe") as probe:
+        resp = client.post("/api/bot/jobs", headers=AUTH, json={
+            "cached": "youtube_abc", "channel_id": "c1", "overrides": {"clips": 2}})
+    assert resp.status_code == 201
+    probe.assert_not_called()  # nothing is fetched
+    job = web_server._get_job(resp.get_json()["job_id"])
+    assert job.video_path == path
+    assert job.video_title == "Big Stream"
+    assert job.source == "discord" and job.config.top_n_clips == 2
+    assert "Big_Stream" in job.config.output_dir
+
+
+@pytest.mark.parametrize("body", [
+    {"cached": "youtube_missing"},
+    {"url": "https://youtu.be/abc", "cached": "youtube_abc"},
+    {},
+])
+def test_create_job_cached_errors(client, server, body):
+    _cached_vod(server, "youtube_abc", "A", 10, time.time())
+    resp = client.post("/api/bot/jobs", headers=AUTH, json={"channel_id": "c1", **body})
+    assert resp.status_code == 400
+    assert resp.get_json()["error"]
+    assert web_server._all_jobs() == []
 
 
 def test_posted_clips_listing(client, server):

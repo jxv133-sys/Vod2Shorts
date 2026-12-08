@@ -20,8 +20,8 @@ def test_build_client_registers_commands_for_guild_only():
     settings = next(c for c in guild_cmds if c.name == "settings")
     assert sorted(c.name for c in settings.commands) == ["set", "show"]
     clip = next(c for c in guild_cmds if c.name == "clip")
-    assert [p.name for p in clip.parameters] == ["link", "clips", "quality", "llm"]
-    assert [p.required for p in clip.parameters] == [True, False, False, False]
+    assert [p.name for p in clip.parameters] == ["link", "cached", "clips", "quality", "llm"]
+    assert [p.required for p in clip.parameters] == [False, False, False, False, False]
 
 
 def test_intents_are_minimal():
@@ -361,7 +361,7 @@ def test_clip_rejection_is_public():
     client = build_client(CFG)
 
     class Api(FakeApi):
-        async def create_job(self, url, channel_id, overrides):
+        async def create_job(self, url, channel_id, overrides, cached=None):
             raise client_mod.ApiError(400, "That's a playlist — send one video")
     client.api = Api()
     interaction, log = _interaction()
@@ -374,7 +374,7 @@ def test_clip_start_is_announced_publicly(monkeypatch):
     client = build_client(CFG)
 
     class Api(FakeApi):
-        async def create_job(self, url, channel_id, overrides):
+        async def create_job(self, url, channel_id, overrides, cached=None):
             return "job-9"
 
         async def set_job_discord(self, job_id, channel_id, status_message_id):
@@ -396,3 +396,49 @@ def test_clip_in_wrong_channel_answer_is_public():
     asyncio.run(_command(client, "clip").callback(interaction, "https://youtu.be/abc"))
     assert "<#999>" in log[-1][1]
     assert _all_public(log)
+
+
+def test_clip_from_cached_vod(monkeypatch):
+    client = build_client(CFG)
+    seen = {}
+
+    class Api(FakeApi):
+        async def create_job(self, url, channel_id, overrides, cached=None):
+            seen.update(url=url, cached=cached)
+            return "job-9"
+
+        async def set_job_discord(self, job_id, channel_id, status_message_id):
+            pass
+    client.api = Api()
+    monkeypatch.setattr(client, "start_following", lambda *a: None)
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "clip").callback(interaction, cached="youtube_abc"))
+    assert seen == {"url": "", "cached": "youtube_abc"}
+    assert "started a job" in log[-1][1]
+
+
+def test_clip_needs_link_or_cached():
+    client = build_client(CFG)
+    client.api = FakeApi()
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "clip").callback(interaction))
+    assert "link" in log[-1][1] and "cached" in log[-1][1]
+    assert _all_public(log)
+
+
+def test_cached_autocomplete_lists_downloaded_vods():
+    client = build_client(CFG)
+
+    class Api(FakeApi):
+        async def cache(self):
+            return {"entries": [
+                {"key": "youtube_abc", "title": "Big Stream", "size_bytes": 3 * 1024 ** 3,
+                 "downloaded_at": 0.0, "expires_at": 0.0, "url": ""},
+                {"key": "twitchvod_v9", "title": "Other", "size_bytes": 1,
+                 "downloaded_at": 0.0, "expires_at": 0.0, "url": ""}],
+                "total_bytes": 0}
+    client.api = Api()
+    command = _command(client, "clip")
+    interaction, _ = _interaction()
+    choices = asyncio.run(command._params["cached"].autocomplete(interaction, "big"))
+    assert [(c.name, c.value) for c in choices] == [("Big Stream (3.0 GB)", "youtube_abc")]

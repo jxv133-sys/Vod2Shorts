@@ -18,8 +18,8 @@ from discord import app_commands
 
 from bot.api import ApiClient, ApiError
 from bot.config import BotConfig
-from bot.format import (ACTIVE, NO_PREVIEW, EditThrottle, cache_text, clip_text, jobs_text,
-                        progress_text, review_footer, settings_text, with_footer)
+from bot.format import (ACTIVE, NO_PREVIEW, EditThrottle, cache_text, clip_text, fmt_size,
+                        jobs_text, progress_text, review_footer, settings_text, with_footer)
 from bot.reactions import DISCARD, KEEP, review_from_counts
 from settings_schema import DEFAULT_SETTINGS
 
@@ -432,10 +432,12 @@ def build_client(config: BotConfig) -> VodBot:
 
     @app_commands.command(name="clip", description="Find highlight clips in a YouTube or Twitch VOD")
     @app_commands.describe(link="YouTube video or Twitch VOD link",
+                           cached="Or pick a VOD that's already downloaded (no download)",
                            clips="How many clips (default from /settings)",
                            quality="Max download resolution",
-                           llm="Score with the local LLM this time")
-    async def clip(interaction: discord.Interaction, link: str,
+                           llm="Score with the LLM this time")
+    async def clip(interaction: discord.Interaction, link: Optional[str] = None,
+                   cached: Optional[str] = None,
                    clips: Optional[app_commands.Range[int, 1, 20]] = None,
                    quality: Optional[Literal[360, 480, 720, 1080]] = None,
                    llm: Optional[bool] = None) -> None:
@@ -444,16 +446,25 @@ def build_client(config: BotConfig) -> VodBot:
         if only and (channel is None or channel.id != only):
             await interaction.response.send_message(f"Use /clip in <#{only}>.")
             return
+        link = (link or "").strip()
+        cached = (cached or "").strip()
+        if bool(link) == bool(cached):
+            await interaction.response.send_message(
+                "Give either `link` (a YouTube or Twitch VOD) or `cached` "
+                "(a VOD that's already downloaded), not both.")
+            return
         await interaction.response.defer(thinking=True)
         overrides = {k: v for k, v in (("clips", clips), ("quality", quality), ("llm", llm))
                      if v is not None}
         try:
-            job_id = await api().create_job(link.strip(), str(channel.id), overrides)
+            job_id = await api().create_job(link, str(channel.id), overrides,
+                                            cached=cached or None)
         except ApiError as exc:
             await interaction.followup.send(_clamp(f"❌ {exc.message}"))
             return
+        what = f"<{link}>" if link else f"the downloaded VOD `{cached}`"
 
-        placeholder = {"job_id": job_id, "status": "queued", "source_url": link.strip(),
+        placeholder = {"job_id": job_id, "status": "queued", "source_url": link or cached,
                        "created_at": time.time()}
         try:
             status = await channel.send(progress_text(placeholder, time.time()))
@@ -478,10 +489,23 @@ def build_client(config: BotConfig) -> VodBot:
             logger.warning("Couldn't save Discord ids for %s: %s", job_id, exc.message)
         # <link> stops Discord from embedding the video a second time
         await interaction.followup.send(_clamp(
-            f"🎬 {interaction.user.mention} started a job for <{link.strip()}> — "
+            f"🎬 {interaction.user.mention} started a job for {what} — "
             f"follow along in {clip_channel.mention}"))
         client.start_following(job_id, Targets(
             channel.get_partial_message(status.id), clip_channel, thread))
+
+    @clip.autocomplete("cached")
+    async def cached_autocomplete(interaction: discord.Interaction, current: str) -> list:
+        try:
+            entries = (await api().cache()).get("entries") or []
+        except ApiError:
+            return []
+        choices = []
+        for e in reversed(entries):  # newest first
+            label = f"{e.get('title') or e['key']} ({fmt_size(int(e.get('size_bytes') or 0))})"
+            if current.lower() in (label + e["key"]).lower():
+                choices.append(app_commands.Choice(name=label[:100], value=e["key"]))
+        return choices[:25]
 
     @app_commands.command(name="jobs", description="Show running and queued jobs")
     async def jobs(interaction: discord.Interaction) -> None:

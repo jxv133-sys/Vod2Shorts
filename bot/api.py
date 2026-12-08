@@ -56,9 +56,13 @@ class ApiClient:
 
     # -- jobs ------------------------------------------------------------------
 
-    async def create_job(self, url: str, channel_id: str, overrides: dict) -> str:
-        _, body = await self._call("POST", "/jobs", json={
-            "url": url, "channel_id": str(channel_id), "overrides": overrides})
+    async def create_job(self, url: str, channel_id: str, overrides: dict,
+                         cached: str | None = None) -> str:
+        """Start a job from *url*, or from an already-downloaded VOD's cache key."""
+        payload = {"url": url, "channel_id": str(channel_id), "overrides": overrides}
+        if cached:
+            payload["cached"] = cached
+        _, body = await self._call("POST", "/jobs", json=payload)
         return body["job_id"]
 
     async def get_job(self, job_id: str) -> dict:

@@ -745,14 +745,19 @@ def _download_stage(job: Job, total_stages: int) -> None:
             job.source_url, str(UPLOADS_DIR), max_height=quality,
             progress_callback=progress, cancel_event=job.cancel_event, cookies_file=cookies)
         title = Path(path).stem
+    _use_video(job, path, title)
+    job.add_log(f"[Download] Done in {time.time() - t0:.1f}s — {title}")
+    job.add_log(f"[Job {job.job_id[:8]}] Output dir: {job.config.output_dir}")
+    _persist(job)
+
+
+def _use_video(job: Job, path: str, title: str) -> None:
+    """Point *job* at its source video and give it a folder named after *title*."""
     job.video_path = path
     job.video_title = title
     base_output = job.job_config_options.get("output_dir") or str(OUTPUT_DIR)
     job.config.output_dir = os.path.join(base_output, _title_folder_name(title, job.job_id))
     job.job_config_options["original_video_path"] = path
-    job.add_log(f"[Download] Done in {time.time() - t0:.1f}s — {title}")
-    job.add_log(f"[Job {job.job_id[:8]}] Output dir: {job.config.output_dir}")
-    _persist(job)
 
 
 def _apply_llm_weights(cfg: Config) -> None:
@@ -762,10 +767,12 @@ def _apply_llm_weights(cfg: Config) -> None:
     cfg.audio_weight = 0.25
 
 
-def _create_url_job(url: str, source: str, options: dict, discord_channel_id: str = "") -> Job:
+def _create_url_job(url: str, source: str, options: dict, discord_channel_id: str = "",
+                    video_path: str = "", video_title: str = "") -> Job:
     """Create and start a Discord job for *url* using the saved settings.
 
     ``options`` overrides settings for this job (keys from settings_schema).
+    With ``video_path`` (an already-downloaded VOD) nothing is downloaded.
 
     Raises:
         PipelineError: the LLM is on but its model isn't available.
@@ -800,6 +807,8 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
         "language": cfg.language, "download_quality": int(settings["download_quality"]),
         "output_dir": str(OUTPUT_DIR), "youtube_url": url,
     }
+    if video_path:
+        _use_video(job, video_path, video_title or Path(video_path).stem)
     _register_job(job)
     _persist(job)
     threading.Thread(target=_run_pipeline_for_job, args=(job,), daemon=True).start()
