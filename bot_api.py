@@ -310,9 +310,16 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
 
     # -- settings and cache ----------------------------------------------------
 
+    def _ollama_endpoint() -> str:
+        """OLLAMA_HOST as configured on the server, without /api/generate ("" if unset)."""
+        host = os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
+        if host.endswith("/api/generate"):
+            host = host[: -len("/api/generate")]
+        return host
+
     def _settings_view(settings: dict) -> dict:
         return {"settings": settings, "descriptions": SETTING_DESCRIPTIONS,
-                "choices": SETTING_CHOICES}
+                "choices": SETTING_CHOICES, "endpoints": {"ollama": _ollama_endpoint()}}
 
     @bp.get("/settings")
     def get_settings():
