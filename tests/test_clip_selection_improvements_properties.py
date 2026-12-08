@@ -785,7 +785,7 @@ def clip_pair_strategy(draw):
 # Feature: clip-selection-improvements, Property 8: Semantic Similarity Symmetry and Bounds
 @given(data=clip_pair_strategy())
 @settings(max_examples=100, deadline=None)
-def test_semantic_similarity_symmetry_and_bounds(data):
+def test_semantic_similarity_symmetry_and_bounds(data, semantic_model):
     """For any two clip transcripts A and B, the semantic similarity should be
     symmetric (sim(A,B) == sim(B,A)) and bounded in the range [0.0, 1.0].
     

@@ -17,8 +17,13 @@ from pipeline.transcriber import _clear_model_cache, transcribe
 # ---------------------------------------------------------------------------
 
 def _make_config(tmp_path) -> Config:
-    """Return a minimal Config whose work_dir points to *tmp_path*."""
-    return Config(work_dir=str(tmp_path))
+    """Return a minimal Config whose work_dir points to *tmp_path*.
+
+    The transcript cache also lives under *tmp_path*: the default is the
+    user's real ~/.cache, and the cache is keyed by audio content, so tests
+    sharing fake WAV bytes would otherwise read each other's transcripts.
+    """
+    return Config(work_dir=str(tmp_path), cache_dir=str(tmp_path / "transcript-cache"))
 
 
 def _fake_whisper_result(segments: list[dict]) -> dict:
@@ -559,6 +564,41 @@ class TestTranscriptCaching:
         mock_whisper2.load_model.assert_not_called()
         assert len(result.segments) == 1
         assert result.segments[0].text == "Cached segment"
+
+    def test_cache_hits_when_same_audio_is_extracted_again(self, tmp_path):
+        """Regression: every run extracts audio into a fresh temp dir, so the
+        cache key must depend on the audio content, not the WAV path/mtime."""
+        cache_dir = str(tmp_path / "cache")
+        whisper_segments = [{"start": 0.0, "end": 2.0, "text": "Same audio"}]
+        fake_model = _make_fake_model(_fake_whisper_result(whisper_segments))
+
+        run1 = tmp_path / "run1"
+        run1.mkdir()
+        _write_minimal_wav(run1 / "audio.wav")
+        with patch("pipeline.transcriber.whisper") as mock_whisper:
+            mock_whisper.load_model.return_value = fake_model
+            transcribe(Config(work_dir=str(run1), cache_dir=cache_dir), str(run1 / "audio.wav"))
+
+        run2 = tmp_path / "run2"
+        run2.mkdir()
+        _write_minimal_wav(run2 / "audio.wav")
+        _clear_model_cache()  # a cache miss would now have to call load_model
+        second_model = _make_fake_model(_fake_whisper_result([]))
+        with patch("pipeline.transcriber.whisper") as mock_whisper2:
+            mock_whisper2.load_model.return_value = second_model
+            result = transcribe(Config(work_dir=str(run2), cache_dir=cache_dir), str(run2 / "audio.wav"))
+
+        mock_whisper2.load_model.assert_not_called()
+        second_model.transcribe.assert_not_called()
+        assert result.segments[0].text == "Same audio"
+
+    def test_cache_key_differs_for_different_languages(self, tmp_path):
+        """A transcript forced to one language must not be reused for another."""
+        wav = tmp_path / "audio.wav"
+        _write_minimal_wav(wav)
+        from pipeline.transcriber import _compute_cache_key
+
+        assert _compute_cache_key(str(wav), "base", "en") != _compute_cache_key(str(wav), "base", "es")
 
     def test_cache_hit_logs_correct_message(self, tmp_path, caplog):
         """Cache hit logs '[Transcriber] Loaded transcript from cache (skipping Whisper)'."""

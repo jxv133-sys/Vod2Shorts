@@ -25,7 +25,7 @@ try:
     os.environ.setdefault("SSL_CERT_FILE", certifi.where())
     os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
 except ImportError:
-    os.environ.setdefault("PYTHONHTTPSVERIFY", "0")
+    pass  # Never disable TLS verification; install certifi if downloads fail
 
 # ---------------------------------------------------------------------------
 # Pipeline imports (same as main.py)

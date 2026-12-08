@@ -6,17 +6,18 @@ A local, self-hosted pipeline that automatically finds the best moments in a vid
 
 1. **Audio extraction** — FFmpeg extracts a mono 16kHz WAV from the input video
 2. **Transcription** — faster-whisper (CTranslate2) transcribes speech with timestamps
-3. **Scoring** — each segment is scored on audio energy (RMS), keyword detection, and punctuation
-4. **Clip selection** — top N segments are expanded to 20–45s clips, overlaps merged
-5. **Clip extraction** — FFmpeg extracts clips from the original video (stream-copy, no quality loss)
-6. **Subtitles** — subtitles are rendered with Pillow and burned into each clip
+3. **Scoring** — each segment is scored on text (keywords, phrases, punctuation), audio energy and volume spikes, vocal emotion (librosa), and optionally a local LLM via Ollama (which also enables hook detection)
+4. **Clip selection** — the best moments are expanded to 30–100s clips (configurable), snapped to natural pauses, spaced apart and de-overlapped
+5. **Clip extraction** — FFmpeg cuts each clip (re-encoded with libx264 for frame-accurate cuts); silent lead-in/tail is trimmed from the clip window before encoding
+6. **Subtitles** — an SRT is written per clip and burned in with FFmpeg's `subtitles` filter
 7. **Reports** — a `_why_chosen.txt` file is written alongside each clip explaining the selection
+8. **Shorts (optional)** — `--shorts` reformats clips to 9:16 with facecam detection and animated word-by-word captions
 
 ## Requirements
 
-- macOS (tested on Apple Silicon)
-- Python 3.10+
-- FFmpeg (via Homebrew)
+- macOS (tested on Apple Silicon) or Linux
+- Python 3.10+ (the test suite is run on 3.11 and 3.13; the Docker image uses 3.11)
+- FFmpeg (Homebrew on macOS, `apt install ffmpeg` on Ubuntu)
 
 ## Installation
 
@@ -30,6 +31,13 @@ cd local-clipper
 
 # 3. Install Python dependencies
 pip3 install -r requirements.txt
+```
+
+Optional extras:
+
+```bash
+pip3 install -r requirements-dev.txt       # pytest + hypothesis, for running the tests
+pip3 install -r requirements-optional.txt  # sentence-transformers, openai-whisper (pulls in PyTorch)
 ```
 
 ## Usage
@@ -62,6 +70,10 @@ python3 main.py input.mp4
 | `--keywords` | built-in list | Space-separated words that boost segment scores |
 | `--llm` | off | Enable local LLM scoring via Ollama |
 | `--llm-model` | `llama3` | Ollama model name |
+| `--shorts` | off | Also produce 9:16 vertical versions with animated captions |
+| `--url` | — | Download a YouTube video with yt-dlp and clip it |
+
+See [CLI_CHEATSHEET.md](CLI_CHEATSHEET.md) for every flag.
 
 **Examples:**
 
@@ -125,7 +137,8 @@ python3 main.py video.mp4 --llm
 
 - Transcription speed depends on CPU — a 10-minute video takes ~3-5 minutes on Apple Silicon with the `base` model (faster-whisper with int8 quantization)
 - Subtitle font uses system fonts (Helvetica/Arial on macOS); falls back to a basic font if none found
-- Stream-copy extraction preserves original quality but may have slightly inaccurate cut points on some codecs; the pipeline automatically re-encodes if the duration is off by more than 1 second
+- Clips are re-encoded at each stage (extract, subtitles, vertical) with the fast `ultrafast`/CRF 23 settings, which costs some quality; see [docs/ROADMAP.md](docs/ROADMAP.md)
+- Transcripts are cached in `~/.cache/local-clipper`, keyed by the audio content, Whisper model and language — re-running the same video skips transcription (`--no-cache` forces a fresh run)
 
 ---
 
@@ -144,7 +157,110 @@ Features:
 - Options panel (Whisper model, top N, keywords, LLM toggle)
 - Live progress log streamed in real time
 - Results panel with download links and inline "why chosen" reports
-- Job queue — submit multiple videos and track each job's status
+- Job queue — submit multiple videos and track each job's status. Jobs run one at a time by default (`--max-concurrent-jobs N` to change); queued jobs wait for a free slot
+- Each job writes to its own folder, `<output-dir>/<video name>_<job id>/`, so runs never overwrite each other
+- Uploaded videos are deleted when the job finishes (`--no-cleanup-uploads` to keep them)
+
+Job history is saved in `data/vod2shorts.db` (`--data-dir` to move it), so the job list survives a restart. A job that was running when the server stopped shows as failed.
+
+Link imports download inside the job, with progress in the log, so long downloads no longer time out the browser.
+
+---
+
+## Discord bot
+
+A bot for a private Discord server: paste a YouTube or Twitch VOD link, watch
+the progress, then review the clips with ✅ / ❌. Kept clips stay on the server
+in full quality for download from the web UI; the bot only posts small
+previews (Discord limits upload size).
+
+### How it works
+
+1. `/clip link:<url>` posts a status message and starts a thread for the job.
+   The status message updates live: download %, each pipeline stage, queue
+   position, elapsed time.
+2. When the job is done, each clip is posted in the thread in rank order with
+   a preview (H.264, at most 480p, sized to fit the server's upload limit),
+   its time range, score, title and why it was picked. A clip too long for
+   the limit is posted as text, still with ✅ / ❌.
+3. React to review:
+   - ✅ **keep**: the clip is kept and a 9:16 vertical version is rendered
+     automatically (`vertical_on_keep`). Kept clips are never deleted
+     automatically. Download them from the web UI.
+   - ❌ **discard**: the clip's files are deleted an hour later. React ✅
+     within the hour to undo.
+   - If people disagree, ✅ wins. Your own latest reaction replaces your
+     earlier one (the bot removes the old one if it has Manage Messages).
+   - Discarded clips disappear from the web UI.
+
+Clips nobody reviews are deleted `cache_days` (default 10) after the job
+finished. Downloaded VODs are cached in `data/vod_cache/` for `cache_days`
+too, so asking for the same VOD again skips the download. Jobs started from
+the web UI are never expired.
+
+Only YouTube videos and Twitch VODs are accepted from the bot. Live streams,
+playlists and Twitch clips are refused with a reason.
+
+### Commands
+
+| Command | What it does |
+|---------|--------------|
+| `/clip link: [clips] [quality] [llm]` | Start a job; the options override the settings for this run |
+| `/jobs` | Running and queued jobs |
+| `/cancel job:` | Cancel a job (autocompletes) |
+| `/settings show` | Every setting and what it does |
+| `/settings set key: value:` | Change a setting |
+| `/cache` | Cached VODs, total size, days left |
+
+Settings: `top_n` (clips per VOD, 1–20), `whisper_model`, `language`
+(`auto` or a 2-letter code), `llm_enabled`, `llm_model`,
+`download_quality` (360/480/720/1080), `vertical_on_keep`, `cache_days`
+(1–60). They are stored on the server and apply to new bot jobs; the web UI
+keeps its own options panel.
+
+### Setting it up
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications),
+   create an application, open **Bot**, and copy the token (**Reset Token**).
+   No privileged intents are needed.
+2. Under **OAuth2 → URL Generator**, tick the scopes `bot` and
+   `applications.commands`, and these permissions:
+   - Send Messages, Send Messages in Threads, Create Public Threads
+   - Attach Files, Add Reactions, Read Message History
+   - Manage Messages (optional: lets the bot remove your old reaction when
+     you switch between ✅ and ❌)
+
+   Open the generated URL and add the bot to your server. The bot leaves any
+   other server it's added to and only answers in yours.
+3. Copy `.env.example` to `.env` and fill in `DISCORD_TOKEN`,
+   `DISCORD_GUILD_ID` (Developer Mode → right-click your server → Copy
+   Server ID), and a random `VOD2SHORTS_API_TOKEN`. Optionally set
+   `DISCORD_CHANNEL_ID` to allow `/clip` in one channel only.
+4. Start it:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   (`.env` needs Docker Compose 2.24 or newer to be optional; without a
+   `.env` the web UI still starts and the bot exits with a message saying
+   which variables are missing, then keeps being restarted. To run only the
+   web UI, start just those services: `docker compose up -d app ollama`.)
+
+   Without Docker, run both from the repo folder with the same token:
+
+   ```bash
+   export VOD2SHORTS_API_TOKEN=...      # same value for both
+   python3 web_server.py
+   # in another terminal:
+   export DISCORD_TOKEN=... DISCORD_GUILD_ID=... VOD2SHORTS_API_TOKEN=...
+   export VOD2SHORTS_API_URL=http://localhost:6800
+   python3 -m bot
+   ```
+
+The bot API (`/api/bot/...`) is off unless `VOD2SHORTS_API_TOKEN` is set on
+the web server, and every request needs that token. The bot keeps no state
+of its own: restart it any time and it picks up the jobs it was following.
 
 ---
 
@@ -172,7 +288,7 @@ docker compose up -d
 # From another machine: http://<server-ip>:6800
 ```
 
-The `app` service builds from the local `Dockerfile` and mounts `./uploads` and `./output` as volumes so files persist across restarts.
+The `app` service builds from the local `Dockerfile` and mounts `./uploads`, `./output` and `./data` (job history, settings, VOD cache) as volumes so files persist across restarts. The `bot` service runs the Discord bot from the same image; it reads `.env` (see [Discord bot](#discord-bot)) and does nothing useful without it.
 
 To stop:
 
@@ -298,6 +414,8 @@ ip addr show | grep "inet " | grep -v 127.0.0.1
 ipconfig getifaddr en0
 ```
 
+The web server has **no login**. Only expose it on a network you trust, or bind it to this machine only with `python3 web_server.py --host 127.0.0.1`.
+
 If you're behind a firewall, open port 6800:
 
 ```bash
@@ -324,7 +442,7 @@ Install FFmpeg:
 
 **Whisper model download fails (SSL error on macOS)**
 
-The pipeline includes an automatic SSL fix using `certifi`. If you still see SSL errors:
+The pipeline points Python at `certifi`'s certificate bundle when `certifi` is installed (it never disables TLS verification). If you still see SSL errors:
 
 ```bash
 pip3 install certifi
@@ -376,3 +494,16 @@ ports:
 ```
 
 Then access the UI at `http://localhost:7000`.
+
+---
+
+## Development
+
+```bash
+pip3 install -r requirements-dev.txt
+python3 -m pytest
+```
+
+Semantic-dedup tests are skipped automatically when `sentence-transformers` or its model is unavailable.
+
+Planned work and known issues are tracked in [docs/ROADMAP.md](docs/ROADMAP.md); release notes are in [docs/CHANGELOG.md](docs/CHANGELOG.md).

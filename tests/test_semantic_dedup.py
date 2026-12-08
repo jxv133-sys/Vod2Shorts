@@ -73,6 +73,7 @@ class TestExtractClipText:
         assert text == "Third First Second"
 
 
+@pytest.mark.usefixtures("semantic_model")
 class TestComputeSemanticSimilarity:
     """Tests for compute_semantic_similarity function."""
     
@@ -188,6 +189,7 @@ class TestComputeSemanticSimilarity:
         assert similarity > 0.6
 
 
+@pytest.mark.usefixtures("semantic_model")
 class TestSemanticSimilarityEdgeCases:
     """Edge case tests for semantic similarity."""
     
@@ -333,7 +335,7 @@ def clip_pair_strategy(draw):
 # Feature: clip-selection-improvements, Property 8: Semantic Similarity Symmetry and Bounds
 @given(clip_pair=clip_pair_strategy())
 @settings(max_examples=25, deadline=None)
-def test_semantic_similarity_symmetry_and_bounds(clip_pair):
+def test_semantic_similarity_symmetry_and_bounds(clip_pair, semantic_model):
     """For any two clip transcripts A and B, the semantic similarity should be
     symmetric (sim(A,B) == sim(B,A)) and bounded in the range [0.0, 1.0].
     
@@ -394,7 +396,7 @@ def test_semantic_similarity_symmetry_and_bounds(clip_pair):
     )
 )
 @settings(max_examples=25, deadline=None)
-def test_semantic_similarity_identical_clips(text):
+def test_semantic_similarity_identical_clips(text, semantic_model):
     """For any clip compared with itself, the semantic similarity should be 1.0
     (or very close to 1.0 due to floating-point precision).
     
@@ -458,6 +460,7 @@ class TestDeduplicateSemantic:
         assert len(result) == 1
         assert result[0] == clips[0]
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_two_dissimilar_clips_both_kept(self):
         """Two dissimilar clips should both be kept."""
         transcript = Transcript(segments=[
@@ -476,6 +479,7 @@ class TestDeduplicateSemantic:
         assert result[0] == clips[0]
         assert result[1] == clips[1]
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_two_similar_clips_keeps_higher_score(self):
         """Two similar clips should keep only the higher-scoring one."""
         transcript = Transcript(segments=[
@@ -493,6 +497,7 @@ class TestDeduplicateSemantic:
         assert len(result) == 1
         assert result[0] == clips[0]  # Higher score (0.8)
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_two_similar_clips_keeps_higher_score_reversed(self):
         """Two similar clips should keep the higher-scoring one (reversed order)."""
         transcript = Transcript(segments=[
@@ -510,6 +515,7 @@ class TestDeduplicateSemantic:
         assert len(result) == 1
         assert result[0] == clips[1]  # Higher score (0.9)
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_three_clips_two_similar_one_different(self):
         """Three clips: two similar, one different. Should keep two clips."""
         transcript = Transcript(segments=[
@@ -531,6 +537,7 @@ class TestDeduplicateSemantic:
         assert clips[2] in result
         assert clips[1] not in result
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_identical_clips_keeps_higher_score(self):
         """Identical clips should keep only the higher-scoring one."""
         transcript = Transcript(segments=[
@@ -547,6 +554,7 @@ class TestDeduplicateSemantic:
         assert len(result) == 1
         assert result[0] == clips[0]  # Higher score (0.8)
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_threshold_controls_deduplication(self):
         """Threshold parameter should control deduplication strictness."""
         transcript = Transcript(segments=[
@@ -566,6 +574,7 @@ class TestDeduplicateSemantic:
         result_low = deduplicate_semantic(clips, transcript, threshold=0.3)
         assert len(result_low) == 1
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_preserves_original_order(self):
         """Deduplicated list should preserve original order."""
         transcript = Transcript(segments=[
@@ -588,6 +597,7 @@ class TestDeduplicateSemantic:
         assert result[1] == clips[1]
         assert result[2] == clips[2]
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_multiple_similar_pairs(self):
         """Multiple similar pairs should all be deduplicated correctly."""
         transcript = Transcript(segments=[
@@ -612,6 +622,7 @@ class TestDeduplicateSemantic:
         assert clips[1] not in result
         assert clips[3] not in result
     
+    @pytest.mark.usefixtures("semantic_model")
     def test_chain_of_similar_clips(self):
         """Chain of similar clips (A~B, B~C) should keep only highest-scoring."""
         transcript = Transcript(segments=[
@@ -631,3 +642,45 @@ class TestDeduplicateSemantic:
         # clips[0] and clips[2] should be removed (similar to clips[1])
         assert len(result) == 1
         assert result[0] == clips[1]
+
+
+class TestModelCaching:
+    """The embedding model must load once per process, not once per pair."""
+
+    def test_model_loaded_once_for_all_pairwise_comparisons(self, monkeypatch):
+        st_module = pytest.importorskip("sentence_transformers")
+        import pipeline.semantic_dedup as sd
+
+        loads = []
+
+        class FakeModel:
+            def __init__(self, name):
+                loads.append(name)
+
+            def encode(self, texts, convert_to_numpy=True):
+                # Deterministic, distinct-ish embeddings per text
+                return np.array([[len(t), sum(map(ord, t)) % 97 + 1, 1.0] for t in texts], dtype=float)
+
+        monkeypatch.setattr(st_module, "SentenceTransformer", FakeModel)
+        monkeypatch.setattr(sd, "_MODEL_CACHE", {})
+
+        segments = [Segment(start=i * 10.0, end=i * 10.0 + 5, text=f"segment number {i} " * (i + 1))
+                    for i in range(4)]
+        transcript = Transcript(segments=segments)
+        clips = [Clip(start=s.start, end=s.end, score=1.0 - i * 0.1, rank=i + 1, segment_indices=[i])
+                 for i, s in enumerate(segments)]
+
+        deduplicate_semantic(clips, transcript, threshold=0.9999)
+
+        assert loads == ["sentence-transformers/all-MiniLM-L6-v2"]
+
+    def test_empty_text_needs_no_model(self, monkeypatch):
+        import pipeline.semantic_dedup as sd
+
+        def boom(*args, **kwargs):
+            raise AssertionError("model should not be loaded for empty text")
+
+        monkeypatch.setattr(sd, "_get_model", boom)
+        transcript = Transcript(segments=[Segment(start=0, end=1, text="   ")])
+        clip = Clip(start=0, end=1, score=1.0, rank=1, segment_indices=[0])
+        assert compute_semantic_similarity(clip, clip, transcript) == 0.0

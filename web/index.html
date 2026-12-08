@@ -188,6 +188,7 @@
     .dot-done    { background: var(--success); }
     .dot-failed  { background: var(--error); }
     .dot-cancelled { background: var(--dim); }
+    .dot-expired { background: var(--dim); }
 
     @keyframes pulse {
       0%, 100% { opacity: 1; }
@@ -207,6 +208,7 @@
     .badge-done    { background: rgba(166,227,161,0.2); color: var(--success); }
     .badge-failed  { background: rgba(243,139,168,0.2); color: var(--error); }
     .badge-cancelled { background: var(--border); color: var(--dim); }
+    .badge-expired { background: var(--border); color: var(--dim); }
 
     .btn-cancel {
       font-size: 0.68rem;
@@ -387,6 +389,14 @@
 
     #clips-list { display: flex; flex-direction: column; gap: 10px; }
 
+    .clip-kept {
+      display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
+      font-size: 11px; font-weight: 600; background: var(--success); color: #fff;
+    }
+    .job-source {
+      font-size: 10px; padding: 1px 5px; border-radius: 6px; margin-right: 4px;
+      background: #5865F2; color: #fff; flex-shrink: 0;
+    }
     .clip-card {
       background: var(--surface2);
       border: 1px solid var(--border);
@@ -1571,9 +1581,10 @@ function renderJobList(list) {
     <div class="job-item ${j.job_id === activeJobId ? 'active' : ''}"
          data-id="${j.job_id}" onclick="selectJob('${j.job_id}')">
       <div class="job-status-dot dot-${j.status}"></div>
+      ${j.source === 'discord' ? '<span class="job-source" title="Started from Discord">Discord</span>' : ''}
       <div class="job-name" title="${esc(j.video_name)}">${esc(j.video_name)}</div>
       <span class="job-badge badge-${j.status}">${j.status}</span>
-      ${(j.status === 'done' || j.status === 'failed' || j.status === 'cancelled') ? `
+      ${(j.source !== 'discord' && (j.status === 'done' || j.status === 'failed' || j.status === 'cancelled')) ? `
         <button class="btn-rerun" onclick="event.stopPropagation(); rerunJob('${j.job_id}')">↺ Re-run</button>
       ` : ''}
       ${(j.status === 'running' || j.status === 'queued') ? `
@@ -1809,7 +1820,9 @@ _initStages();
    ================================================================ */
 function renderClips(clips, jobId) {
   const el = document.getElementById('clips-list');
-  if (!clips.length) {
+  // Clips discarded in Discord are deleted after a grace period; hide them now.
+  // Indexes stay those of the full list, which the clip endpoints use.
+  if (!clips.some(c => c.review !== 'discarded')) {
     el.innerHTML = '<div class="empty-state">Clips will appear here once a job completes.</div>';
     return;
   }
@@ -1826,13 +1839,13 @@ function renderClips(clips, jobId) {
         <button class="btn-sm btn-download" onclick="downloadAll('${jobId}')">⬇ Download All</button>
        </div>`
     : '';
-  el.innerHTML = formatVerticalBtn + downloadAllBtn + clips.map((c, i) => `
+  el.innerHTML = formatVerticalBtn + downloadAllBtn + clips.map((c, i) => c.review === 'discarded' ? '' : `
     <div class="clip-card" id="clip-card-${i}">
       <div class="clip-card-header" onclick="toggleWhy(${i})">
         <div class="clip-rank">${i + 1}</div>
         <div class="clip-info">
           ${c.thumbnail_url ? `<img src="${esc(c.thumbnail_url)}" alt="Clip thumbnail" style="max-width:100%;height:80px;object-fit:cover;border-radius:4px;margin-bottom:6px;display:block;">` : ''}
-          <div class="clip-name" title="${esc(c.name)}">${esc(c.name)}</div>
+          <div class="clip-name" title="${esc(c.name)}">${esc(c.name)}${c.review === 'kept' ? '<span class="clip-kept">✅ Kept</span>' : ''}</div>
           <div class="clip-meta">${esc(c.timestamp_range)}${c.duration ? '  · ' + esc(c.duration) : ''}${c.score ? '  · score=' + esc(c.score) : ''}</div>
         </div>
         <div class="clip-actions" onclick="event.stopPropagation()">
@@ -1842,7 +1855,7 @@ function renderClips(clips, jobId) {
           ${c.shorts_download_url ? `<a href="${esc(c.shorts_download_url)}" download="${esc(c.shorts_name || '')}"><button class="btn-sm" style="background:var(--accent);color:#fff">📱 Shorts</button></a>` : ''}
           <button class="btn-sm btn-preview" onclick="togglePreview(${i}, '${esc(c.download_url)}')">▶ Preview</button>
           <button class="btn-sm btn-why" onclick="toggleWhy(${i})">📄 Why chosen</button>
-          <button class="btn-sm" style="background:var(--error);color:#fff" onclick="deleteClip('${jobId}', ${i})" title="Delete this clip">🗑️ Delete</button>
+          <button class="btn-sm" style="background:var(--error);color:#fff" onclick="deleteClip('${jobId}', ${i}, '${esc(c.clip_id || '')}')" title="Delete this clip">🗑️ Delete</button>
         </div>
       </div>
       <div class="clip-preview" id="preview-${i}">
@@ -1898,15 +1911,22 @@ function downloadAll(jobId) {
 /* ================================================================
    Delete a specific clip
    ================================================================ */
-async function deleteClip(jobId, clipIndex) {
+async function deleteClip(jobId, clipIndex, clipId) {
   if (!confirm('Delete this clip? This will permanently remove the clip file and all associated files (subtitles, report, thumbnail).')) return;
   
   try {
-    const res = await fetch(`/api/jobs/${jobId}/clips/${clipIndex}/delete`, { 
+    // The clip id guards against deleting the wrong clip if the list changed
+    const query = clipId ? `?clip_id=${encodeURIComponent(clipId)}` : '';
+    const res = await fetch(`/api/jobs/${jobId}/clips/${clipIndex}/delete${query}`, { 
       method: 'DELETE' 
     });
     const data = await res.json();
     
+    if (res.status === 409) {
+      // The list changed underneath us: show the current one
+      selectJob(jobId);
+      throw new Error(data.error || 'The clip list changed — try again');
+    }
     if (!res.ok) throw new Error(data.error || 'Delete failed');
     
     // Remove the clip card from the UI with animation
@@ -2304,9 +2324,10 @@ async function loadHorizontalPreview(clipPath) {
     video.crossOrigin = 'anonymous';
     video.preload = 'metadata';
     
-    // Build the video URL (assuming clips are served from /output/)
-    const clipName = clipPath.split('/').pop();
-    const videoUrl = `/output/${clipName}`;
+    // Stream the clip through the job API so it works whatever folder the
+    // job wrote its clips to.
+    const clipIndex = Math.max(0, editorState.clipPaths.indexOf(clipPath));
+    const videoUrl = `/api/jobs/${editorState.jobId}/clips/${clipIndex}/download`;
     
     console.log('[Horizontal Preview] Loading video from:', videoUrl);
     

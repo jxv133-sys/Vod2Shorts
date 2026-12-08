@@ -34,6 +34,17 @@ Directory where clips, SRT files, and why-chosen reports are saved.
 Skip burning subtitles into the video. SRT files are still written alongside
 each clip. Use this during testing — subtitle burn-in is the slowest step.
 
+**`--shorts`**
+Also produce 9:16 vertical versions (`*_vertical.mp4`) with facecam detection
+and animated word-by-word captions.
+
+**`--no-trim-silence`**
+Keep silent lead-in/tail. By default, silence at the edges of a clip is trimmed
+from the clip window before it is encoded (never below the minimum clip length).
+
+**`--clip-tail-padding SECONDS`** *(default: 1.5)*
+Seconds of video kept after the last word of a clip.
+
 ---
 
 ### Transcription
@@ -49,6 +60,15 @@ medium → 1.5 GB   high accuracy
 large  →   3 GB   best accuracy, slow on CPU
 ```
 
+**`--language CODE`** *(default: `auto`)*
+Transcription language, e.g. `en`, `es`, `fr`.
+
+**`--no-cache`**
+Ignore the cached transcript and transcribe again. Transcripts are cached in
+`~/.cache/local-clipper`, keyed by the audio content, Whisper model and
+language, so re-running the same video (even from a different path) skips
+transcription.
+
 ---
 
 ### Clip selection
@@ -63,6 +83,10 @@ keyword list entirely. Wrap multi-word phrases in quotes.
 ```bash
 --keywords clutch insane "no way" "let's go" "oh my god"
 ```
+
+**`--creator-id ID`**
+Load a creator profile (e.g. a channel name) to calibrate scoring and LLM
+prompts for that creator.
 
 ---
 
@@ -82,8 +106,8 @@ llama3       →  4.7 GB   recommended
 mistral      →  4.1 GB   good alternative
 ```
 
-**`--llm-endpoint URL`** *(default: `http://localhost:11434/api/generate`)*
-Ollama API endpoint. Can also be set via the `OLLAMA_HOST` environment variable.
+**`--llm-endpoint URL`** *(default: from `OLLAMA_HOST`, else `http://localhost:11434/api/generate`)*
+Ollama API endpoint. Overrides `OLLAMA_HOST` when given.
 
 ---
 
@@ -126,17 +150,27 @@ Access the UI at `http://localhost:6800` after starting.
 Port to listen on.
 
 **`--host HOST`** *(default: 0.0.0.0)*
-Host to bind to. Use `127.0.0.1` to restrict to localhost only.
+Host to bind to. Use `127.0.0.1` to restrict to localhost only. The server has
+no login, so only expose it on a network you trust.
 
 **`--uploads-dir DIR`** *(default: ./uploads)*
 Where uploaded videos are temporarily stored during processing.
 
 **`--output-dir DIR`** *(default: ./output)*
-Default directory for completed clips.
+Default directory for completed clips. Each job gets its own subfolder,
+`<DIR>/<video name>_<job id>/`.
+
+**`--max-concurrent-jobs N`** *(default: 1)*
+How many pipelines run at once. Extra jobs wait in the queue. Transcription and
+encoding are CPU/RAM heavy, so raise this only on a large machine.
 
 **`--no-cleanup-uploads`**
 Keep uploaded source videos after a job completes. By default they are
 deleted to save disk space.
+
+**`--data-dir DIR`** *(default: ./data)*
+Job history and settings (`vod2shorts.db`) and the Discord bot's VOD cache
+(`vod_cache/`). Jobs survive a restart; one that was running is marked failed.
 
 ---
 
@@ -160,6 +194,32 @@ python3 web_server.py --uploads-dir /data/uploads --output-dir /data/clips
 ```
 
 ---
+---
+
+## python -m bot — Discord bot
+
+```
+python3 -m bot
+```
+
+Configured only through environment variables (see below and `.env.example`).
+Needs the web server running with the same `VOD2SHORTS_API_TOKEN`.
+
+| Command | What it does |
+|---------|--------------|
+| `/clip link: [clips 1–20] [quality 360/480/720/1080] [llm]` | Start a job from a YouTube video or Twitch VOD |
+| `/jobs` | Running and queued jobs |
+| `/cancel job:` | Cancel a running or queued job |
+| `/settings show` | Show the settings |
+| `/settings set key: value:` | Change one (`top_n`, `whisper_model`, `language`, `llm_enabled`, `llm_model`, `download_quality`, `vertical_on_keep`, `cache_days`) |
+| `/cache` | Cached VODs and days left |
+
+React ✅ to keep a clip (a vertical version is made) or ❌ to discard it
+(deleted after an hour). Unreviewed clips and cached VODs are deleted after
+`cache_days`.
+
+---
+
 ---
 
 ## Docker Compose
@@ -190,7 +250,7 @@ docker compose down
 ## Environment variables
 
 **`OLLAMA_HOST`**
-Override the Ollama endpoint URL. Takes precedence over `--llm-endpoint`.
+Default Ollama endpoint URL. `--llm-endpoint` overrides it.
 Example: `export OLLAMA_HOST=http://ollama:11434`
 
 **`OMP_NUM_THREADS`**
@@ -198,3 +258,19 @@ CPU thread count for numpy/scipy. Set in `docker-compose.yml`.
 
 **`NUMBA_NUM_THREADS`**
 CPU thread count for librosa/numba. Set in `docker-compose.yml`.
+
+**`VOD2SHORTS_API_TOKEN`**
+Shared secret for the bot API. The web server only serves `/api/bot` when it
+is set; the bot sends it with every request.
+
+**`DISCORD_TOKEN`**, **`DISCORD_GUILD_ID`**
+The bot's token and the one server it works in. Required by `python -m bot`.
+
+**`DISCORD_CHANNEL_ID`** *(optional)*
+Allow `/clip` in this channel only.
+
+**`VOD2SHORTS_API_URL`** *(default: http://app:6800)*
+Where the bot reaches the web server. Use `http://localhost:6800` outside Docker.
+
+**`YTDLP_COOKIES_FILE`** *(optional)*
+A cookies.txt passed to yt-dlp for link downloads.

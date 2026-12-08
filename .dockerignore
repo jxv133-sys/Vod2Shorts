@@ -28,6 +28,10 @@ venv/
 env/
 .env/
 
+# Secrets and runtime data
+.env
+data/
+
 # Test and hypothesis artifacts
 .pytest_cache/
 .hypothesis/
@@ -43,5 +47,6 @@ tests/
 .git/
 .gitignore
 
-# Spec files
+# Spec files and plan workspaces
 .kiro/
+.superpowers/

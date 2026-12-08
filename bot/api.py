@@ -1,0 +1,117 @@
+"""Async client for the web server's /api/bot endpoints."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import aiohttp
+
+DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=60)
+# Encoding a preview can take a few minutes for a long clip
+PREVIEW_TIMEOUT = aiohttp.ClientTimeout(total=900)
+
+
+class ApiError(Exception):
+    """The server said no (``status`` is the HTTP code) or couldn't be reached (0)."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(f"{status}: {message}")
+        self.status = status
+        self.message = message
+
+
+class ApiClient:
+    def __init__(self, base_url: str, token: str, session: aiohttp.ClientSession) -> None:
+        self.base_url = base_url.rstrip("/") + "/api/bot"
+        self._headers = {"Authorization": f"Bearer {token}"}
+        self._session = session
+
+    async def _call(self, method: str, path: str, *, json: Any = None,
+                    params: dict | None = None, allow: tuple[int, ...] = (),
+                    timeout: aiohttp.ClientTimeout = DEFAULT_TIMEOUT,
+                    raw: bool = False) -> tuple[int, Any]:
+        """Send a request; return ``(status, body)``.
+
+        Statuses in *allow* come back as-is (body None); other errors raise ApiError.
+        """
+        try:
+            async with self._session.request(method, self.base_url + path, json=json,
+                                             params=params, headers=self._headers,
+                                             timeout=timeout) as resp:
+                if resp.status in allow:
+                    return resp.status, None
+                if resp.status >= 400:
+                    try:
+                        message = (await resp.json(content_type=None)).get("error")
+                    except Exception:  # noqa: BLE001 — not JSON
+                        message = None
+                    raise ApiError(resp.status, message or resp.reason or "Request failed")
+                body = await resp.read() if raw else await resp.json(content_type=None)
+                return resp.status, body
+        except ApiError:
+            raise
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise ApiError(0, f"Can't reach the Vod2Shorts server: {exc or type(exc).__name__}") \
+                from exc
+
+    # -- jobs ------------------------------------------------------------------
+
+    async def create_job(self, url: str, channel_id: str, overrides: dict) -> str:
+        _, body = await self._call("POST", "/jobs", json={
+            "url": url, "channel_id": str(channel_id), "overrides": overrides})
+        return body["job_id"]
+
+    async def get_job(self, job_id: str) -> dict:
+        return (await self._call("GET", f"/jobs/{job_id}"))[1]
+
+    async def following(self) -> list[dict]:
+        return (await self._call("GET", "/jobs", params={"following": "1"}))[1]["jobs"]
+
+    async def set_job_discord(self, job_id: str, channel_id: str, status_message_id: str) -> None:
+        await self._call("PUT", f"/jobs/{job_id}/discord", json={
+            "channel_id": str(channel_id), "status_message_id": str(status_message_id)})
+
+    async def mark_posted(self, job_id: str) -> None:
+        await self._call("POST", f"/jobs/{job_id}/posted")
+
+    async def cancel(self, job_id: str) -> None:
+        await self._call("POST", f"/jobs/{job_id}/cancel")
+
+    async def queue(self) -> list[dict]:
+        body = (await self._call("GET", "/queue"))[1]
+        return list(body.get("running", [])) + list(body.get("queued", []))
+
+    # -- clips -----------------------------------------------------------------
+
+    async def preview(self, clip_id: str, max_bytes: int) -> bytes | None:
+        """The preview video, or None when the clip can't fit under *max_bytes*."""
+        status, body = await self._call("GET", f"/clips/{clip_id}/preview",
+                                        params={"max_bytes": str(int(max_bytes))},
+                                        allow=(413,), timeout=PREVIEW_TIMEOUT, raw=True)
+        return None if status == 413 else body
+
+    async def review(self, clip_id: str, review: str) -> dict:
+        return (await self._call("POST", f"/clips/{clip_id}/review", json={"review": review}))[1]
+
+    async def set_clip_message(self, clip_id: str, message_id: str) -> None:
+        await self._call("PUT", f"/clips/{clip_id}/discord-message",
+                         json={"message_id": str(message_id)})
+
+    async def posted_clips(self) -> list[dict]:
+        """``[{clip_id, job_id, message_id, channel_id, review}]`` for posted clips."""
+        return (await self._call("GET", "/clips", params={"posted": "1"}))[1]["clips"]
+
+    async def clip_for_message(self, message_id: str) -> dict | None:
+        status, body = await self._call("GET", f"/messages/{message_id}", allow=(404,))
+        return None if status == 404 else body
+
+    # -- settings and cache ------------------------------------------------------
+
+    async def get_settings(self) -> dict:
+        return (await self._call("GET", "/settings"))[1]
+
+    async def update_settings(self, changes: dict) -> dict:
+        return (await self._call("PATCH", "/settings", json=changes))[1]
+
+    async def cache(self) -> dict:
+        return (await self._call("GET", "/cache"))[1]

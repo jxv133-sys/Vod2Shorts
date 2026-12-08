@@ -1,27 +1,90 @@
 # Changelog
 
-## Documentation Cleanup - May 2026
+## Discord bot - December 2026
 
-### Archived Implementation Notes
-The following implementation-specific documentation has been moved to `docs/archive/`:
+### Added
+- **Discord bot** (`python -m bot`) for a private server: `/clip` a YouTube
+  video or Twitch VOD, watch live progress, review clips with ✅ / ❌, change
+  settings with `/settings`, see `/jobs` and `/cache`. See the README's
+  "Discord bot" section.
+- **Review rules:** ✅ keeps a clip forever and renders a 9:16 version;
+  ❌ deletes its files after an hour (✅ undoes it); unreviewed clips of bot
+  jobs are deleted after `cache_days`. Discarded clips are hidden in the web
+  UI, kept ones get a badge.
+- **VOD cache:** bot downloads are kept in `data/vod_cache/` for
+  `cache_days` (default 10) and reused.
+- **Discord previews:** small H.264 copies sized to the server's upload
+  limit. Full quality stays on the server for the web UI.
+- **Token-protected bot API** under `/api/bot`, off unless
+  `VOD2SHORTS_API_TOKEN` is set.
+- **Job history persists** in `data/vod2shorts.db` (`--data-dir`). Jobs
+  that were running when the server stopped are marked failed.
+- docker-compose `bot` service, `./data` volume and `.env.example`.
 
-- **Vertical Formatting**: Implementation details, bug fixes, performance improvements, UX enhancements
-- **Subtitle System**: Implementation notes, testing checklists, word timing fixes
-- **LLM Improvements**: Boundary refinement fixes, performance optimizations
-- **Feature Additions**: Clip deletion, volume spike naming, session endpoints
+### Changed
+- **Link imports download inside the job** with progress, instead of inside
+  the HTTP request, so long downloads no longer time out the browser.
 
-These files are preserved for historical reference but are no longer actively maintained.
+### Fixed
+- **`--shorts` crashed**: the Shorts formatter was an empty stub. It now
+  makes the vertical version from a caption-free copy of the clip (so
+  captions aren't burned in twice), with facecam detection and a blurred
+  background when there's no facecam.
+- **Animated captions were invisible** in vertical renders: ASS `\t()`
+  animation times were written in centiseconds instead of milliseconds.
 
-### Active Documentation
-- `README.md` - Main project documentation and setup guide
-- `CLI_CHEATSHEET.md` - Command-line reference
-- `.kiro/specs/` - Active feature specifications and task lists
+## Cleanup and fixes - December 2026
+
+### Removed
+- Completed Kiro specs (`video-highlight-generator`, `mini-video-editor`),
+  per-task `TASK_*_SUMMARY.md` notes, `docs/archive/`, a duplicate
+  `VERTICAL_FORMATTING_BUGS_AND_FIXES.md`, a stray sample report and a manual
+  test script. All of it remains in git history. Unfinished items moved to
+  [ROADMAP.md](ROADMAP.md).
+- Tracked `__pycache__` and `.DS_Store` files; `.gitignore` now covers media,
+  outputs, uploads, caches and virtualenvs.
+
+### Fixed
+- **Deleting a clip in the web UI** always failed with a 500 error. It now
+  also removes the clip's vertical version.
+- **Re-running a job** accepted any file path from the client, and finished
+  jobs delete their source video, so a crafted request could delete any file
+  the server could write. Re-run paths must now be inside the uploads folder.
+- **Web jobs overwrote each other's clips**: every job wrote to the same
+  folder. Each job now gets `<output>/<video name>_<job id>/`.
+- **Several jobs at once could exhaust RAM/CPU.** Jobs now queue and run one
+  at a time by default (`--max-concurrent-jobs`).
+- **Transcript cache never hit** because its key included the per-run temp
+  WAV path and its mtime. It is now keyed by audio content, model and language.
+- **Silence trimming desynced audio and video** and could cut clips at a
+  mid-clip pause. Edge silence is now detected first and the clip window is
+  adjusted before encoding.
+- The openai-whisper fallback dropped word timestamps.
+- Emotion boost could push audio scores above 1.0.
+- Thumbnails and the editor's horizontal preview 404'd for clips saved
+  outside the default output folder.
+- Vertical formatting wrote its temporary `.ass` subtitle files into the
+  output folder; they now go to a private temp dir that is always removed.
+- Removed the `PYTHONHTTPSVERIFY=0` fallback that disabled TLS verification.
+- Job work directories are now cleaned up when a job fails, not only on success or cancellation.
+
+### Changed
+- `requirements.txt` holds runtime dependencies only. Test tools moved to
+  `requirements-dev.txt`; PyTorch-based extras to `requirements-optional.txt`.
+- The semantic-dedup model is loaded once and reused.
 
 ---
 
-## Project Status
+## Documentation cleanup - May 2026
 
-### Current System
+Implementation notes were moved to `docs/archive/` (since deleted; see git
+history).
+
+---
+
+## Project status
+
+### Current system
 The video highlight generator uses a multi-phase scoring system:
 1. **Phase 1 (Local)**: Text + audio scoring on all segments
 2. **Phase 2 (LLM)**: Quality refinement on top candidates
@@ -29,5 +92,8 @@ The video highlight generator uses a multi-phase scoring system:
 4. **Vertical Formatting**: 9:16 conversion with facecam detection
 5. **Subtitle Burning**: Animated captions with word-level timing
 
-### Known Areas for Improvement
-See `.kiro/specs/clip-selection-improvements/` for the comprehensive improvement plan.
+### Active documentation
+- `README.md` - Main project documentation and setup guide
+- `CLI_CHEATSHEET.md` - Command-line reference
+- `docs/ROADMAP.md` - Planned work, ideas from other tools, known issues
+- `.kiro/specs/clip-selection-improvements/` - Detailed plan for clip-selection work

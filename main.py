@@ -23,7 +23,9 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
+from typing import Callable
 
 # Ensure FFmpeg (Homebrew) is on PATH regardless of how the script is launched
 _HOMEBREW_BIN = "/opt/homebrew/bin"
@@ -37,7 +39,7 @@ try:
     os.environ.setdefault("SSL_CERT_FILE", certifi.where())
     os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
 except ImportError:
-    os.environ.setdefault("PYTHONHTTPSVERIFY", "0")
+    pass  # Never disable TLS verification; install certifi if downloads fail
 
 from config import Config
 from pipeline.audio_extractor import extract_audio
@@ -49,9 +51,17 @@ from pipeline.scorer import score_segments
 from pipeline.shorts_formatter import ShortsFormatter
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
+from vod_cache import DownloadCancelled, make_progress_hook
 
 
-def download_youtube_video(url: str, output_dir: str, max_height: int = 720) -> str:
+def download_youtube_video(
+    url: str,
+    output_dir: str,
+    max_height: int = 720,
+    progress_callback: "Callable[[int], None] | None" = None,
+    cancel_event: "threading.Event | None" = None,
+    cookies_file: str | None = None,
+) -> str:
     """Download a YouTube video using yt-dlp.
 
     Downloads up to *max_height*p resolution (default 720p) into *output_dir*
@@ -62,6 +72,9 @@ def download_youtube_video(url: str, output_dir: str, max_height: int = 720) -> 
         url: YouTube URL (any format yt-dlp accepts).
         output_dir: Directory to save the downloaded file.
         max_height: Maximum video height in pixels (default: 720).
+        progress_callback: Called with 0–100 as the download progresses.
+        cancel_event: When set, the download stops with DownloadCancelled.
+        cookies_file: Optional Netscape cookies file for yt-dlp (sub-only VODs).
 
     Returns:
         Absolute path to the downloaded video file.
@@ -101,7 +114,10 @@ def download_youtube_video(url: str, output_dir: str, max_height: int = 720) -> 
         # Enable filename sanitization to handle special characters
         "restrictfilenames": True,  # Replace problematic characters with underscores
         "windowsfilenames": True,   # Ensure compatibility with Windows filesystems
+        "progress_hooks": [make_progress_hook(progress_callback, cancel_event)],
     }
+    if cookies_file:
+        ydl_opts["cookiefile"] = cookies_file
 
     print(f"[YouTube] Downloading (max {max_height}p): {url}", flush=True)
     t0 = time.time()
@@ -138,10 +154,15 @@ def download_youtube_video(url: str, output_dir: str, max_height: int = 720) -> 
             
             filename = actual_file
             
-    except yt_dlp.utils.DownloadError as exc:
-        raise PipelineError(f"YouTube download failed: {exc}") from exc
+    except (DownloadCancelled, PipelineError):
+        raise
     except Exception as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Cancelled by user") from exc
         raise PipelineError(f"YouTube download failed: {exc}") from exc
+
+    if progress_callback is not None:
+        progress_callback(100)
 
     elapsed = time.time() - t0
     size_mb = os.path.getsize(filename) / (1024 * 1024)
@@ -202,6 +223,8 @@ def build_config(args: argparse.Namespace, work_dir: str) -> Config:
     cfg.language = args.language
     cfg.trim_silence = not args.no_trim_silence
     cfg.shorts_enabled = args.shorts
+    # Vertical versions are made from a caption-free copy of each clip
+    cfg.keep_clean_copy = args.shorts
     cfg.clip_tail_padding = args.clip_tail_padding
 
     # Creator profile handling
@@ -237,7 +260,7 @@ def build_config(args: argparse.Namespace, work_dir: str) -> Config:
     return cfg
 
 
-def run_pipeline(video_path: str, config: Config) -> list[str]:
+def run_pipeline(video_path: str, config: Config) -> tuple[list[str], list, list[str]]:
     """Execute the full highlight generation pipeline.
 
     Args:
@@ -245,7 +268,9 @@ def run_pipeline(video_path: str, config: Config) -> list[str]:
         config: Pipeline configuration.
 
     Returns:
-        List of paths to the final exported clip files.
+        ``(final_paths, clips, shorts_paths)``: paths to the exported clip
+        files, the selected Clip objects (same order), and paths to any
+        vertical shorts produced (empty unless ``config.shorts_enabled``).
     """
     # Stage 1: Audio extraction
     wav_path = _run_stage("AudioExtractor", extract_audio, config, video_path)

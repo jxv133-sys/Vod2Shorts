@@ -63,6 +63,7 @@ def mock_config():
     cfg = MagicMock()
     cfg.output_crf = 23
     cfg.output_codec = "libx264"
+    cfg.output_preset = "ultrafast"
     return cfg
 
 
@@ -113,6 +114,47 @@ class TestSingleClipFormatting:
         assert "ffmpeg" in cmd[0]
         assert str(clip) in cmd
         assert str(output) in cmd
+
+    def test_subtitle_ass_file_removed_after_encoding(self, tmp_path, sample_region, sample_layout):
+        """Regression: the generated .ass file used to be left next to the output clip."""
+        from config import Config
+        from pipeline.models import Segment, Transcript, WordTimestamp
+
+        clip = tmp_path / "clip.mp4"
+        clip.write_text("fake")
+        output = tmp_path / "clip_vertical.mp4"
+        words = [WordTimestamp(word=" hello", start=10.0, end=10.4),
+                 WordTimestamp(word=" world", start=10.5, end=10.9)]
+        transcript = Transcript(segments=[Segment(start=10.0, end=10.9, text=" hello world", words=words)])
+        seen_ass: list[str] = []
+
+        def fake_run(cmd, *args, **kwargs):
+            if "-filter_complex" in cmd:
+                graph = cmd[cmd.index("-filter_complex") + 1]
+                ass_path = graph.split("ass=")[-1].split("[final]")[0].replace("\\:", ":")
+                assert os.path.exists(ass_path), "ASS file must exist while FFmpeg runs"
+                seen_ass.append(ass_path)
+            return Mock(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_run), \
+             patch("pipeline.animated_subtitle_renderer._is_ass_filter_available", return_value=True):
+            VerticalFormatter().apply_placement_to_clip(
+                clip_path=str(clip),
+                facecam_region=sample_region,
+                canvas_layout=sample_layout,
+                output_path=str(output),
+                config=Config(work_dir=str(tmp_path)),
+                clip_resolution=(1920, 1080),
+                transcript=transcript,
+                clip_start=5.0,
+                clip_end=20.0,
+                settings={"burn_subtitles": True, "subtitle_style": "bubble"},
+            )
+
+        assert len(seen_ass) == 1
+        assert not os.path.exists(seen_ass[0])
+        assert not os.path.exists(os.path.dirname(seen_ass[0]))
+        assert list(tmp_path.glob("*.ass")) == []
 
     def test_output_path_uses_vertical_suffix(self, tmp_path):
         """Output path appends _vertical suffix by default."""

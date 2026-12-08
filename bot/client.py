@@ -1,0 +1,547 @@
+"""The Discord side: slash commands, live job status, clip posts and reviews.
+
+Everything about jobs lives on the web server; the bot keeps no state of its
+own beyond the tasks that are following jobs right now, so it can be
+restarted at any time and picks up where it left off.
+"""
+
+import asyncio
+import io
+import logging
+import time
+from dataclasses import dataclass
+from typing import Literal, Optional
+
+import aiohttp
+import discord
+from discord import app_commands
+
+from bot.api import ApiClient, ApiError
+from bot.config import BotConfig
+from bot.format import (ACTIVE, NO_PREVIEW, EditThrottle, cache_text, clip_text, jobs_text,
+                        progress_text, review_footer, settings_text, with_footer)
+from bot.reactions import DISCARD, KEEP, review_from_counts
+from settings_schema import DEFAULT_SETTINGS
+
+logger = logging.getLogger("vod2shorts.bot")
+
+POLL_SECONDS = 4.0
+STATUS_EDIT_INTERVAL = 5.0
+VERTICAL_POLL_SECONDS = 15.0
+VERTICAL_POLL_LIMIT = 80  # about 20 minutes
+# Re-read reactions on posted clips this often, to catch any made while the
+# bot or the server was down
+RECONCILE_INTERVAL = 30 * 60
+DEFAULT_UPLOAD_LIMIT = 10 * 1024 * 1024
+UPLOAD_HEADROOM = 512 * 1024
+MESSAGE_LIMIT = 2000
+THREAD_NAME_LIMIT = 100
+
+
+def _clamp(text: str) -> str:
+    return text if len(text) <= MESSAGE_LIMIT else text[:MESSAGE_LIMIT - 1] + "…"
+
+
+@dataclass
+class Targets:
+    """Where a job's messages go."""
+    status: Optional[discord.PartialMessage]
+    clips: Optional[discord.abc.Messageable]
+    thread: Optional[discord.Thread]
+
+
+class GuildOnlyTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id != self.client.config.guild_id:
+            await interaction.response.send_message(
+                "This bot only works in its home server.", ephemeral=True)
+            return False
+        return True
+
+    async def on_error(self, interaction: discord.Interaction,
+                       error: app_commands.AppCommandError) -> None:
+        logger.exception("Command failed", exc_info=error)
+        text = "Something went wrong running that command — check the bot's logs."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(text, ephemeral=True)
+            else:
+                await interaction.response.send_message(text, ephemeral=True)
+        except discord.HTTPException:
+            pass
+
+
+class VodBot(discord.Client):
+    def __init__(self, config: BotConfig) -> None:
+        intents = discord.Intents.none()
+        intents.guilds = True
+        intents.guild_reactions = True
+        # Titles come from video metadata: never let one ping @everyone
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        self.config = config
+        self.guild_obj = discord.Object(config.guild_id)
+        self.tree = GuildOnlyTree(self)
+        self.api: Optional[ApiClient] = None
+        self._session: Optional[aiohttp.ClientSession] = None
+        self._followers: dict = {}
+        self._vertical_watchers: dict = {}
+        self._message_locks: dict = {}
+        self._resumed = False
+
+    # -- lifecycle ---------------------------------------------------------------
+
+    async def setup_hook(self) -> None:
+        self._session = aiohttp.ClientSession()
+        self.api = ApiClient(self.config.api_url, self.config.api_token, self._session)
+        await self.tree.sync(guild=self.guild_obj)
+        logger.info("Slash commands synced to guild %s", self.config.guild_id)
+
+    async def close(self) -> None:
+        for task in list(self._followers.values()) + list(self._vertical_watchers.values()):
+            task.cancel()
+        await super().close()
+        if self._session is not None:
+            await self._session.close()
+
+    async def on_ready(self) -> None:
+        logger.info("Logged in as %s", self.user)
+        for guild in list(self.guilds):
+            await self._leave_if_foreign(guild)
+        if not self._resumed:
+            self._resumed = True
+            asyncio.create_task(self._resume_following())
+            asyncio.create_task(self._reconcile_loop())
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        await self._leave_if_foreign(guild)
+
+    async def _leave_if_foreign(self, guild: discord.Guild) -> None:
+        if guild.id != self.config.guild_id:
+            logger.warning("Leaving guild %s (%s): not the configured server", guild.name, guild.id)
+            try:
+                await guild.leave()
+            except discord.HTTPException:
+                logger.exception("Couldn't leave guild %s", guild.id)
+
+    async def _resume_following(self) -> None:
+        """Pick up jobs that were being followed before a restart."""
+        delay = 5.0
+        while True:
+            try:
+                jobs = await self.api.following()
+                break
+            except ApiError as exc:
+                logger.warning("Can't list jobs to resume yet (%s); retrying", exc.message)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 120.0)
+        for job in jobs:
+            if job.get("discord_channel_id"):
+                self.start_following(job["job_id"])
+        if jobs:
+            logger.info("Resumed following %d job(s)", len(jobs))
+
+    async def _reconcile_loop(self) -> None:
+        while True:
+            try:
+                await self.reconcile_reviews()
+            except ApiError as exc:
+                logger.warning("Couldn't re-check reviews: %s", exc.message)
+            except Exception:  # noqa: BLE001 — keep the loop alive
+                logger.exception("Re-checking reviews failed")
+            await asyncio.sleep(RECONCILE_INTERVAL)
+
+    async def reconcile_reviews(self) -> None:
+        """Make every posted clip's review match the reactions on its message."""
+        for item in await self.api.posted_clips():
+            if not item.get("channel_id") or not item.get("message_id"):
+                continue
+            lock = self._message_locks.setdefault(int(item["message_id"]), asyncio.Lock())
+            async with lock:
+                try:
+                    channel = self.get_partial_messageable(int(item["channel_id"]))
+                    message = await channel.fetch_message(int(item["message_id"]))
+                except discord.HTTPException:
+                    continue  # message or channel deleted
+                counts, _ = _reaction_counts(message)
+                review = review_from_counts(counts[KEEP], counts[DISCARD])
+                if review != item.get("review"):
+                    await self._set_review(item["job_id"], item["clip_id"], review, message)
+
+    async def _set_review(self, job_id: str, clip_id: str, review: str,
+                          message: discord.Message) -> None:
+        result = await self.api.review(clip_id, review)
+        try:
+            await message.edit(content=with_footer(message.content, review_footer(result)))
+        except discord.HTTPException as exc:
+            logger.warning("Couldn't update the footer of %s: %s", message.id, exc)
+        if review == "kept" and result.get("vertical_status") in ("queued", "running"):
+            self._watch_vertical(job_id, clip_id, message)
+
+    # -- following a job -----------------------------------------------------------
+
+    def start_following(self, job_id: str, targets: Optional[Targets] = None) -> None:
+        task = self._followers.get(job_id)
+        if task is not None and not task.done():
+            return
+        task = asyncio.create_task(self._follow(job_id, targets))
+        self._followers[job_id] = task
+        task.add_done_callback(lambda _t: self._followers.pop(job_id, None))
+
+    async def _targets(self, job: dict) -> Targets:
+        chan_id = int(job.get("discord_channel_id") or 0)
+        msg_id = int(job.get("discord_status_message_id") or 0)
+        if not chan_id:
+            return Targets(None, None, None)
+        clips_channel = self.get_partial_messageable(chan_id)
+        status_chan_id = chan_id
+        thread = None
+        # A thread started from the status message has the message's id
+        if msg_id and msg_id == chan_id:
+            try:
+                channel = self.get_channel(chan_id) or await self.fetch_channel(chan_id)
+                if isinstance(channel, discord.Thread):
+                    thread = channel
+                    status_chan_id = channel.parent_id
+            except discord.HTTPException:
+                logger.warning("Couldn't look up thread %s", chan_id)
+        if msg_id:
+            status = self.get_partial_messageable(status_chan_id).get_partial_message(msg_id)
+        else:
+            # Created but never got a status message (bot stopped in between)
+            sent = await clips_channel.send(progress_text(job, time.time()))
+            await self.api.set_job_discord(job["job_id"], str(chan_id), str(sent.id))
+            status = clips_channel.get_partial_message(sent.id)
+        return Targets(status, clips_channel, thread)
+
+    async def _follow(self, job_id: str, targets: Optional[Targets]) -> None:
+        throttle = EditThrottle(STATUS_EDIT_INTERVAL)
+        renamed = False
+        failures = 0
+        try:
+            while True:
+                try:
+                    job = await self.api.get_job(job_id)
+                    failures = 0
+                    if targets is None:
+                        targets = await self._targets(job)
+                    now = time.time()
+                    text = _clamp(progress_text(job, now))
+                    terminal = job["status"] not in ACTIVE
+                    changed = throttle.force(text, now) if terminal else throttle.ready(text, now)
+                    if changed and targets.status is not None:
+                        try:
+                            await targets.status.edit(content=text)
+                        except discord.HTTPException as exc:
+                            logger.warning("Couldn't edit status for %s: %s", job_id, exc)
+                    if not renamed and targets.thread is not None and job.get("video_title"):
+                        renamed = await self._rename_thread(targets.thread, job["video_title"])
+                    if terminal:
+                        if not job.get("clips_posted"):
+                            if job["status"] == "done" and targets.clips is not None:
+                                await self._post_clips(job, targets.clips)
+                            await self.api.mark_posted(job_id)
+                        return
+                except ApiError as exc:
+                    if exc.status == 404:
+                        logger.warning("Job %s is gone from the server; stop following", job_id)
+                        return
+                    failures += 1
+                    if failures in (1, 10) or failures % 50 == 0:
+                        logger.warning("Following %s: %s", job_id, exc.message)
+                    await asyncio.sleep(min(60.0, POLL_SECONDS * failures))
+                    continue
+                await asyncio.sleep(POLL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — keep the bot alive
+            logger.exception("Stopped following job %s", job_id)
+
+    async def _rename_thread(self, thread: discord.Thread, title: str) -> bool:
+        name = title[:THREAD_NAME_LIMIT]
+        if thread.name == name:
+            return True
+        try:
+            await thread.edit(name=name)
+        except discord.HTTPException as exc:
+            logger.info("Couldn't rename thread %s: %s", thread.id, exc)
+        return True
+
+    def _upload_limit(self) -> int:
+        guild = self.get_guild(self.config.guild_id)
+        limit = guild.filesize_limit if guild is not None else DEFAULT_UPLOAD_LIMIT
+        return max(1_000_000, limit - UPLOAD_HEADROOM)
+
+    async def _post_clips(self, job: dict, channel: discord.abc.Messageable) -> None:
+        clips = sorted(job.get("clips") or [], key=lambda c: c.get("rank") or 0)
+        total = len(clips)
+        max_bytes = self._upload_limit()
+        for clip in clips:
+            if clip.get("discord_message_id"):
+                continue  # posted before a restart
+            note = ""
+            data = None
+            try:
+                data = await self.api.preview(clip["clip_id"], max_bytes)
+                if data is None:
+                    note = NO_PREVIEW
+            except ApiError as exc:
+                note = f"_(No preview: {exc.message})_"
+            body = clip_text(clip, total) + (f"\n{note}" if note else "")
+            content = _clamp(f"{body}\n{review_footer(clip)}")
+            message = None
+            if data is not None:
+                try:
+                    message = await channel.send(content, file=discord.File(
+                        io.BytesIO(data), filename=f"clip_{clip.get('rank', 0)}.mp4"))
+                except discord.HTTPException as exc:
+                    logger.warning("Upload of clip %s failed (%s); posting text only",
+                                   clip["clip_id"], exc)
+                    content = _clamp(f"{clip_text(clip, total)}\n{NO_PREVIEW}\n"
+                                     f"{review_footer(clip)}")
+            if message is None:
+                try:
+                    message = await channel.send(content)
+                except discord.HTTPException:
+                    logger.exception("Couldn't post clip %s", clip["clip_id"])
+                    continue
+            await self.api.set_clip_message(clip["clip_id"], str(message.id))
+            for emoji in (KEEP, DISCARD):
+                try:
+                    await message.add_reaction(emoji)
+                except discord.HTTPException as exc:
+                    logger.warning("Couldn't add %s to clip %s: %s", emoji, clip["clip_id"], exc)
+
+    # -- reactions -----------------------------------------------------------------
+
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._on_reaction(payload, added=True)
+
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._on_reaction(payload, added=False)
+
+    async def _on_reaction(self, payload: discord.RawReactionActionEvent, added: bool) -> None:
+        if payload.guild_id != self.config.guild_id:
+            return
+        if self.user is not None and payload.user_id == self.user.id:
+            return
+        emoji = str(payload.emoji)
+        if emoji not in (KEEP, DISCARD):
+            return
+        lock = self._message_locks.setdefault(payload.message_id, asyncio.Lock())
+        try:
+            async with lock:
+                await self._apply_reaction(payload, emoji, added)
+        except ApiError as exc:
+            logger.warning("Review for message %s failed: %s", payload.message_id, exc.message)
+        except discord.HTTPException as exc:
+            logger.warning("Review for message %s: Discord error %s", payload.message_id, exc)
+
+    async def _apply_reaction(self, payload: discord.RawReactionActionEvent, emoji: str,
+                              added: bool) -> None:
+        found = await self.api.clip_for_message(str(payload.message_id))
+        if found is None:
+            return
+        channel = self.get_partial_messageable(payload.channel_id)
+        message = await channel.fetch_message(payload.message_id)
+
+        counts, reactions = _reaction_counts(message)
+        if added:
+            # The person's latest choice wins over their earlier one
+            opposite = DISCARD if emoji == KEEP else KEEP
+            other = reactions.get(opposite)
+            if other is not None and counts[opposite] > 0 and \
+                    await _reacted(other, payload.user_id):
+                counts[opposite] -= 1
+                try:
+                    await message.remove_reaction(opposite, discord.Object(payload.user_id))
+                except discord.HTTPException:
+                    pass  # needs Manage Messages; the review is right either way
+
+        review = review_from_counts(counts[KEEP], counts[DISCARD])
+        if review == found.get("review"):
+            return
+        await self._set_review(found["job_id"], found["clip_id"], review, message)
+
+    def _watch_vertical(self, job_id: str, clip_id: str, message: discord.Message) -> None:
+        task = self._vertical_watchers.get(clip_id)
+        if task is not None and not task.done():
+            return
+        task = asyncio.create_task(self._vertical_watch(job_id, clip_id, message))
+        self._vertical_watchers[clip_id] = task
+        task.add_done_callback(lambda _t: self._vertical_watchers.pop(clip_id, None))
+
+    async def _vertical_watch(self, job_id: str, clip_id: str, message: discord.Message) -> None:
+        """Update a kept clip's footer once its vertical version is ready."""
+        for _ in range(VERTICAL_POLL_LIMIT):
+            await asyncio.sleep(VERTICAL_POLL_SECONDS)
+            try:
+                job = await self.api.get_job(job_id)
+            except ApiError:
+                continue
+            clip = next((c for c in job.get("clips", []) if c.get("clip_id") == clip_id), None)
+            if clip is None or clip.get("review") != "kept":
+                return
+            if clip.get("vertical_status") not in ("queued", "running"):
+                try:
+                    fresh = await message.channel.fetch_message(message.id)
+                    await fresh.edit(content=with_footer(fresh.content, review_footer(clip)))
+                except discord.HTTPException:
+                    pass
+                return
+
+
+def _reaction_counts(message: discord.Message) -> tuple:
+    """People's ✅/❌ counts on *message* (the bot's own excluded), and the
+    reaction objects by emoji."""
+    counts = {KEEP: 0, DISCARD: 0}
+    reactions = {}
+    for reaction in message.reactions:
+        key = str(reaction.emoji)
+        if key in counts:
+            counts[key] = max(0, reaction.count - (1 if reaction.me else 0))
+            reactions[key] = reaction
+    return counts, reactions
+
+
+async def _reacted(reaction: discord.Reaction, user_id: int) -> bool:
+    async for user in reaction.users():
+        if user.id == user_id:
+            return True
+    return False
+
+
+# -- slash commands -----------------------------------------------------------------
+
+async def _deferred(interaction: discord.Interaction, make_text) -> None:
+    """Defer privately, run *make_text*, and send its text (or the API's error)."""
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        text = await make_text()
+    except ApiError as exc:
+        text = f"❌ {exc.message}"
+    await interaction.followup.send(_clamp(text), ephemeral=True)
+
+
+def build_client(config: BotConfig) -> VodBot:
+    client = VodBot(config)
+    api = lambda: client.api  # noqa: E731 — set in setup_hook
+    guild = client.guild_obj
+
+    @app_commands.command(name="clip", description="Find highlight clips in a YouTube or Twitch VOD")
+    @app_commands.describe(link="YouTube video or Twitch VOD link",
+                           clips="How many clips (default from /settings)",
+                           quality="Max download resolution",
+                           llm="Score with the local LLM this time")
+    async def clip(interaction: discord.Interaction, link: str,
+                   clips: Optional[app_commands.Range[int, 1, 20]] = None,
+                   quality: Optional[Literal[360, 480, 720, 1080]] = None,
+                   llm: Optional[bool] = None) -> None:
+        channel = interaction.channel
+        only = config.channel_id
+        if only and (channel is None or channel.id != only):
+            await interaction.response.send_message(f"Use /clip in <#{only}>.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        overrides = {k: v for k, v in (("clips", clips), ("quality", quality), ("llm", llm))
+                     if v is not None}
+        try:
+            job_id = await api().create_job(link.strip(), str(channel.id), overrides)
+        except ApiError as exc:
+            await interaction.followup.send(_clamp(f"❌ {exc.message}"), ephemeral=True)
+            return
+
+        placeholder = {"job_id": job_id, "status": "queued", "source_url": link.strip(),
+                       "created_at": time.time()}
+        try:
+            status = await channel.send(progress_text(placeholder, time.time()))
+        except discord.HTTPException:
+            try:
+                await api().cancel(job_id)
+            except ApiError:
+                pass
+            await interaction.followup.send(
+                "❌ I can't post in this channel, so I cancelled the job. "
+                "Check my Send Messages permission here.", ephemeral=True)
+            return
+        thread = None
+        try:
+            thread = await status.create_thread(name="VOD", auto_archive_duration=1440)
+        except (discord.HTTPException, ValueError, AttributeError):
+            logger.info("Couldn't create a thread in %s; posting clips in the channel", channel.id)
+        clip_channel = thread or channel
+        try:
+            await api().set_job_discord(job_id, str(clip_channel.id), str(status.id))
+        except ApiError as exc:
+            logger.warning("Couldn't save Discord ids for %s: %s", job_id, exc.message)
+        await interaction.followup.send(f"Started — follow along in {clip_channel.mention}",
+                                        ephemeral=True)
+        client.start_following(job_id, Targets(
+            channel.get_partial_message(status.id), clip_channel, thread))
+
+    @app_commands.command(name="jobs", description="Show running and queued jobs")
+    async def jobs(interaction: discord.Interaction) -> None:
+        async def text():
+            return jobs_text(await api().queue())
+        await _deferred(interaction, text)
+
+    @app_commands.command(name="cancel", description="Cancel a running or queued job")
+    @app_commands.describe(job="The job to cancel")
+    async def cancel(interaction: discord.Interaction, job: str) -> None:
+        async def text():
+            wanted = job.strip()
+            queue = await api().queue()
+            matches = []
+            if wanted:
+                matches = [j for j in queue if j["job_id"] == wanted]
+                if not matches:
+                    matches = [j for j in queue if j["job_id"].startswith(wanted)]
+            if len(matches) != 1:
+                return "❌ No running or queued job matches that." if not matches else \
+                    "❌ That matches more than one job — pick one from the list."
+            await api().cancel(matches[0]["job_id"])
+            name = matches[0].get("video_title") or matches[0].get("source_url") or wanted
+            return f"⏹ Cancelling {name}"
+        await _deferred(interaction, text)
+
+    @cancel.autocomplete("job")
+    async def cancel_autocomplete(interaction: discord.Interaction,
+                                  current: str) -> list:
+        try:
+            queue = await api().queue()
+        except ApiError:
+            return []
+        choices = []
+        for j in queue:
+            label = f"{j.get('video_title') or j.get('source_url') or 'Job'} ({j['status']})"
+            if current.lower() in (label + j["job_id"]).lower():
+                choices.append(app_commands.Choice(name=label[:100], value=j["job_id"]))
+        return choices[:25]
+
+    settings_group = app_commands.Group(name="settings", description="View or change settings")
+
+    @settings_group.command(name="show", description="Show every setting")
+    async def settings_show(interaction: discord.Interaction) -> None:
+        async def text():
+            return settings_text(await api().get_settings())
+        await _deferred(interaction, text)
+
+    @settings_group.command(name="set", description="Change a setting")
+    @app_commands.describe(key="Setting to change", value="New value")
+    @app_commands.choices(key=[app_commands.Choice(name=k, value=k) for k in DEFAULT_SETTINGS])
+    async def settings_set(interaction: discord.Interaction, key: str, value: str) -> None:
+        async def text():
+            body = await api().update_settings({key: value})
+            new = body["settings"].get(key)
+            shown = ("true" if new else "false") if isinstance(new, bool) else new
+            return f"✅ `{key}` is now **{shown}**"
+        await _deferred(interaction, text)
+
+    @app_commands.command(name="cache", description="List cached VODs and when they expire")
+    async def cache(interaction: discord.Interaction) -> None:
+        async def text():
+            return cache_text(await api().cache())
+        await _deferred(interaction, text)
+
+    for command in (clip, jobs, cancel, settings_group, cache):
+        client.tree.add_command(command, guild=guild)
+    return client

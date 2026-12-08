@@ -1,0 +1,348 @@
+"""Token-protected JSON API used by the Discord bot, mounted at ``/api/bot``.
+
+The blueprint is built from the web server module itself (passed in as
+``server``) so it works whether web_server runs as ``__main__`` or is
+imported, without importing a second copy of it.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import time
+from types import ModuleType
+
+from flask import Blueprint, jsonify, request, send_file
+
+import vod_cache
+from pipeline.exceptions import PipelineError
+from preview import PreviewTooLarge, make_preview
+from settings_schema import SETTING_CHOICES, SETTING_DESCRIPTIONS, validate_setting
+
+TOKEN_ENV = "VOD2SHORTS_API_TOKEN"
+MIN_PREVIEW_BYTES = 1_000_000
+REASON_MAX_CHARS = 200
+
+# /clip option name -> setting key
+OVERRIDE_KEYS = {"clips": "top_n", "quality": "download_quality", "llm": "llm_enabled"}
+
+
+def _error(message: str, status: int):
+    return jsonify({"error": message}), status
+
+
+def clip_reason(report_text: str) -> str:
+    """One line on why a clip was picked, from its why-chosen report."""
+    if not report_text:
+        return ""
+    if "AUDIO SPIKE CLIP" in report_text:
+        return "Sudden audio spike"
+    section = report_text.split("WHY THIS CLIP WAS CHOSEN", 1)[-1]
+    bullets = []
+    for line in section.splitlines():
+        line = line.strip()
+        if line.startswith("YOUTUBE SHORTS METADATA"):
+            break
+        if line.startswith("•"):
+            bullets.append(line.lstrip("• ").strip())
+    reason = " · ".join(bullets)
+    if len(reason) > REASON_MAX_CHARS:
+        reason = reason[:REASON_MAX_CHARS - 1].rstrip() + "…"
+    return reason
+
+
+def _read_reason(clip: dict) -> str:
+    text = clip.get("why_chosen") or ""
+    report = clip.get("report_path")
+    if not text and report and os.path.isfile(report):
+        try:
+            with open(report, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+    return clip_reason(text)
+
+
+def _float(value, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def create_bot_blueprint(server: ModuleType) -> Blueprint:
+    bp = Blueprint("bot_api", __name__, url_prefix="/api/bot")
+    JobStatus = server.JobStatus
+    active = (JobStatus.QUEUED, JobStatus.RUNNING)
+
+    @bp.before_request
+    def _check_token():
+        expected = os.environ.get(TOKEN_ENV, "")
+        if not expected:
+            return _error(f"Bot API disabled: set {TOKEN_ENV} on the server", 503)
+        header = request.headers.get("Authorization", "")
+        given = header[7:] if header.startswith("Bearer ") else ""
+        if not hmac.compare_digest(given.encode(), expected.encode()):
+            return _error("Wrong or missing API token", 401)
+        return None
+
+    # -- helpers -------------------------------------------------------------
+
+    def _status(job) -> str:
+        return job.status.value if isinstance(job.status, JobStatus) else str(job.status)
+
+    def _queued_in_order() -> list:
+        queued = [j for j in server._all_jobs() if j.status == JobStatus.QUEUED]
+        return sorted(queued, key=lambda j: j.created_at)
+
+    def _queue_position(job) -> int:
+        if job.status != JobStatus.QUEUED:
+            return 0
+        for i, j in enumerate(_queued_in_order(), start=1):
+            if j.job_id == job.job_id:
+                return i
+        return 0
+
+    def _clip_view(clip: dict) -> dict:
+        start, end = _float(clip.get("start")), _float(clip.get("end"))
+        return {
+            "clip_id": clip.get("clip_id", ""),
+            "rank": clip.get("rank", 0),
+            "start": start,
+            "end": end,
+            "duration": round(end - start, 2),
+            "score": _float(clip.get("score")),
+            "title": clip.get("title", ""),
+            "reason": _read_reason(clip),
+            "review": clip.get("review", "unreviewed"),
+            "vertical_status": clip.get("vertical_status", "none"),
+            "discord_message_id": clip.get("discord_message_id", ""),
+        }
+
+    def _job_view(job) -> dict:
+        return {
+            "job_id": job.job_id,
+            "status": _status(job),
+            "error": job.error,
+            "video_title": job.video_title,
+            "source_url": job.source_url,
+            "progress": job.progress,
+            "queue_position": _queue_position(job),
+            "created_at": job.created_at,
+            "finished_at": job.finished_at,
+            "clips": [_clip_view(c) for c in job.result_clips],
+            "clips_posted": job.clips_posted,
+            "discord_channel_id": job.discord_channel_id,
+            "discord_status_message_id": job.discord_status_message_id,
+        }
+
+    def _brief(job) -> dict:
+        return {"job_id": job.job_id, "status": _status(job), "video_title": job.video_title,
+                "source_url": job.source_url, "source": job.source,
+                "queue_position": _queue_position(job), "progress": job.progress,
+                "discord_channel_id": job.discord_channel_id}
+
+    def _body() -> dict:
+        data = request.get_json(silent=True)
+        return data if isinstance(data, dict) else {}
+
+    # -- jobs ----------------------------------------------------------------
+
+    @bp.post("/jobs")
+    def create_job():
+        body = _body()
+        url = str(body.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            return _error("Send a link starting with http:// or https://", 400)
+        channel_id = str(body.get("channel_id") or "")
+        overrides = body.get("overrides") or {}
+        if not isinstance(overrides, dict):
+            return _error("overrides must be an object", 400)
+
+        options = {}
+        for name, raw in overrides.items():
+            if raw is None:
+                continue
+            key = OVERRIDE_KEYS.get(name)
+            if key is None:
+                return _error(f"Unknown option '{name}' (use {', '.join(OVERRIDE_KEYS)})", 400)
+            try:
+                options[key] = validate_setting(key, raw)
+            except ValueError as exc:
+                return _error(str(exc), 400)
+
+        try:
+            vod_cache.probe(url, os.environ.get("YTDLP_COOKIES_FILE") or None)
+            job = server._create_url_job(url, "discord", options, channel_id)
+        except PipelineError as exc:
+            return _error(str(exc), 400)
+        return jsonify({"job_id": job.job_id}), 201
+
+    @bp.get("/jobs")
+    def list_jobs():
+        jobs = sorted(server._all_jobs(), key=lambda j: j.created_at)
+        if request.args.get("following"):
+            jobs = [j for j in jobs if j.source == "discord"
+                    and (not j.clips_posted or j.status in active)]
+        return jsonify({"jobs": [_job_view(j) for j in jobs]})
+
+    def _job_or_404(job_id):
+        job = server._get_job(job_id)
+        return job, (None if job else _error("Job not found", 404))
+
+    @bp.get("/jobs/<job_id>")
+    def get_job(job_id):
+        job, err = _job_or_404(job_id)
+        return err or jsonify(_job_view(job))
+
+    @bp.put("/jobs/<job_id>/discord")
+    def set_discord(job_id):
+        job, err = _job_or_404(job_id)
+        if err:
+            return err
+        body = _body()
+        if "channel_id" in body:
+            job.discord_channel_id = str(body["channel_id"] or "")
+        if "status_message_id" in body:
+            job.discord_status_message_id = str(body["status_message_id"] or "")
+        server._persist(job)
+        return jsonify(_job_view(job))
+
+    @bp.post("/jobs/<job_id>/posted")
+    def mark_posted(job_id):
+        job, err = _job_or_404(job_id)
+        if err:
+            return err
+        job.clips_posted = True
+        server._persist(job)
+        return jsonify({"job_id": job_id, "clips_posted": True})
+
+    @bp.post("/jobs/<job_id>/cancel")
+    def cancel(job_id):
+        job, err = _job_or_404(job_id)
+        if err:
+            return err
+        if job.status not in active:
+            return _error(f"That job is already {_status(job)}", 400)
+        job.cancel_event.set()
+        return jsonify({"job_id": job_id, "status": "cancelling"})
+
+    @bp.get("/queue")
+    def queue():
+        running = sorted((j for j in server._all_jobs() if j.status == JobStatus.RUNNING),
+                         key=lambda j: j.created_at)
+        return jsonify({"running": [_brief(j) for j in running],
+                        "queued": [_brief(j) for j in _queued_in_order()]})
+
+    # -- clips ---------------------------------------------------------------
+
+    @bp.get("/clips/<clip_id>/preview")
+    def preview(clip_id):
+        try:
+            max_bytes = int(request.args.get("max_bytes", ""))
+        except ValueError:
+            return _error("max_bytes must be a whole number", 400)
+        if max_bytes < MIN_PREVIEW_BYTES:
+            return _error(f"max_bytes must be at least {MIN_PREVIEW_BYTES}", 400)
+        found = server._find_clip(clip_id)
+        if found is None:
+            return _error("Clip not found", 404)
+        _job, clip = found
+        path = clip.get("path") or ""
+        if not os.path.isfile(path):
+            return _error("That clip's file is gone", 404)
+        out_path = os.path.splitext(path)[0] + "_preview.mp4"
+        try:
+            make_preview(path, max_bytes, out_path)
+        except PreviewTooLarge as exc:
+            return _error(str(exc), 413)
+        except RuntimeError as exc:
+            return _error(str(exc), 500)
+        return send_file(out_path, mimetype="video/mp4", as_attachment=False,
+                         download_name=os.path.basename(out_path))
+
+    @bp.post("/clips/<clip_id>/review")
+    def review(clip_id):
+        try:
+            clip = server.set_clip_review(clip_id, str(_body().get("review") or ""), time.time())
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except KeyError:
+            return _error("Clip not found", 404)
+        return jsonify({"clip_id": clip_id, "review": clip["review"],
+                        "vertical_status": clip.get("vertical_status", "none")})
+
+    @bp.put("/clips/<clip_id>/discord-message")
+    def set_message(clip_id):
+        found = server._find_clip(clip_id)
+        if found is None:
+            return _error("Clip not found", 404)
+        job, clip = found
+        with server._review_lock:
+            clip["discord_message_id"] = str(_body().get("message_id") or "")
+        server._persist(job)
+        return jsonify({"clip_id": clip_id, "discord_message_id": clip["discord_message_id"]})
+
+    @bp.get("/clips")
+    def posted_clips():
+        """Clips posted to Discord whose files still exist, so the bot can
+        re-read their reactions (some may have been added while it was down)."""
+        out = []
+        for job in sorted(server._all_jobs(), key=lambda j: j.created_at):
+            if job.source != "discord" or job.status != JobStatus.DONE:
+                continue
+            for clip in job.result_clips:
+                if clip.get("discord_message_id"):
+                    out.append({"clip_id": clip.get("clip_id", ""), "job_id": job.job_id,
+                                "message_id": clip["discord_message_id"],
+                                "channel_id": job.discord_channel_id,
+                                "review": clip.get("review", "unreviewed")})
+        return jsonify({"clips": out})
+
+    @bp.get("/messages/<message_id>")
+    def by_message(message_id):
+        found = server._find_clip_by_message(message_id)
+        if found is None:
+            return _error("No clip for that message", 404)
+        job, clip = found
+        return jsonify({"job_id": job.job_id, "clip_id": clip["clip_id"],
+                        "review": clip.get("review", "unreviewed")})
+
+    # -- settings and cache ----------------------------------------------------
+
+    def _settings_view(settings: dict) -> dict:
+        return {"settings": settings, "descriptions": SETTING_DESCRIPTIONS,
+                "choices": SETTING_CHOICES}
+
+    @bp.get("/settings")
+    def get_settings():
+        return jsonify(_settings_view(server._current_settings()))
+
+    @bp.patch("/settings")
+    def patch_settings():
+        if server._store is None:
+            return _error("The server has no data directory", 503)
+        changes = _body()
+        if not changes:
+            return _error("Send at least one setting to change", 400)
+        try:
+            settings = server._store.update_settings(changes)
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        return jsonify(_settings_view(settings))
+
+    @bp.get("/cache")
+    def cache():
+        entries = server._store.cache_list() if server._store is not None else []
+        days = int(server._current_settings().get("cache_days", 10))
+        out = [{
+            "title": e.get("title") or e.get("key", ""),
+            "url": e.get("url", ""),
+            "size_bytes": int(e.get("size_bytes") or 0),
+            "downloaded_at": _float(e.get("downloaded_at")),
+            "expires_at": _float(e.get("downloaded_at")) + days * 86400,
+        } for e in entries]
+        out.sort(key=lambda e: e["downloaded_at"])
+        return jsonify({"entries": out, "total_bytes": sum(e["size_bytes"] for e in out)})
+
+    return bp

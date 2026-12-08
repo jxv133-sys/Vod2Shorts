@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -164,16 +165,16 @@ def _build_vertical_filter(
     facecam_target_w = layout.facecam_width
     facecam_target_h = layout.facecam_height
     
-    crop_w = facecam_region.width
-    crop_h = facecam_region.height
+    fc_w = facecam_region.width
+    fc_h = facecam_region.height
     
     # Calculate scale dimensions to fit within target while preserving aspect ratio
     scale_w = facecam_target_w
-    scale_h = round(crop_h * facecam_target_w / crop_w) if crop_w > 0 else facecam_target_h
+    scale_h = round(fc_h * facecam_target_w / fc_w) if fc_w > 0 else facecam_target_h
     
     if scale_h > facecam_target_h:
         scale_h = facecam_target_h
-        scale_w = round(crop_w * facecam_target_h / crop_h) if crop_h > 0 else facecam_target_w
+        scale_w = round(fc_w * facecam_target_h / fc_h) if fc_h > 0 else facecam_target_w
     
     # Centre horizontally within the facecam region
     overlay_x = layout.facecam_x + (facecam_target_w - scale_w) // 2
@@ -205,6 +206,24 @@ def _build_vertical_filter(
     return filter_complex
 
 
+def _build_no_facecam_filter(src_width: int, src_height: int, layout: CanvasLayout) -> str:
+    """Filter for clips with no facecam: the whole frame, fitted to the canvas
+    width and centred over a blurred, zoomed copy of itself.
+
+    Ends with the ``[with_facecam]`` label so subtitle burning chains onto it
+    exactly as it does for the facecam layout.
+    """
+    w, h = layout.canvas_width, layout.canvas_height
+    logger.info("No facecam: fitting %dx%d frame over blurred background", src_width, src_height)
+    return (
+        f"[0:v]split=2[bg][fg];"
+        f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=20:5[bgblur];"
+        f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+        f"scale=trunc(iw/2)*2:trunc(ih/2)*2[fgfit];"
+        f"[bgblur][fgfit]overlay=(W-w)/2:(H-h)/2[with_facecam]"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Core formatter
 # ---------------------------------------------------------------------------
@@ -222,7 +241,7 @@ class VerticalFormatter:
     def apply_placement_to_clip(
         self,
         clip_path: str,
-        facecam_region: FacecamRegion,
+        facecam_region: FacecamRegion | None,
         canvas_layout: CanvasLayout,
         output_path: str,
         config,
@@ -271,13 +290,17 @@ class VerticalFormatter:
 
         # Scale facecam region if resolutions differ
         effective_region = facecam_region
-        if reference_resolution is not None and reference_resolution != clip_resolution:
+        if (facecam_region is not None and reference_resolution is not None
+                and reference_resolution != clip_resolution):
             effective_region = scale_region_to_resolution(
                 facecam_region, reference_resolution, clip_resolution
             )
 
-        # Build filter chain
-        filter_complex = _build_vertical_filter(src_w, src_h, effective_region, canvas_layout)
+        # Build filter chain (no facecam → full frame over a blurred fill)
+        if effective_region is None:
+            filter_complex = _build_no_facecam_filter(src_w, src_h, canvas_layout)
+        else:
+            filter_complex = _build_vertical_filter(src_w, src_h, effective_region, canvas_layout)
 
         # Ensure output directory exists
         os.makedirs(os.path.dirname(output_path) if os.path.dirname(output_path) else ".", exist_ok=True)
@@ -288,6 +311,8 @@ class VerticalFormatter:
         
         # Map output label based on whether we're burning subtitles
         video_output_label = "[with_facecam]"
+        # Private scratch dir for the generated .ass file; removed after encoding
+        subtitle_tmp_dir: str | None = None
         
         if burn_subtitles and transcript is not None and clip_start < clip_end:
             # Generate subtitles for this clip's time range
@@ -340,17 +365,21 @@ class VerticalFormatter:
             if srt_entries:
                 # Generate ASS subtitle filter
                 renderer = AnimatedSubtitleRenderer()
-                work_dir = os.path.dirname(output_path)
-                
-                subtitle_filter = renderer.build_subtitle_filter(
-                    srt_entries=srt_entries,
-                    style=subtitle_style,
-                    canvas_width=canvas_layout.canvas_width,
-                    canvas_height=canvas_layout.canvas_height,
-                    gameplay_region_top=canvas_layout.gameplay_y,
-                    config=config,
-                    work_dir=work_dir,
-                )
+                subtitle_tmp_dir = tempfile.mkdtemp(prefix="vertical_subs_")
+
+                try:
+                    subtitle_filter = renderer.build_subtitle_filter(
+                        srt_entries=srt_entries,
+                        style=subtitle_style,
+                        canvas_width=canvas_layout.canvas_width,
+                        canvas_height=canvas_layout.canvas_height,
+                        gameplay_region_top=canvas_layout.gameplay_y,
+                        config=config,
+                        work_dir=subtitle_tmp_dir,
+                    )
+                except Exception:
+                    shutil.rmtree(subtitle_tmp_dir, ignore_errors=True)
+                    raise
                 
                 # Append subtitle filter to the filter chain
                 filter_complex += ";" + subtitle_filter.filter_str
@@ -390,7 +419,11 @@ class VerticalFormatter:
         logger.info("Encoding vertical clip: %s → %s", clip_path, output_path)
         logger.debug("FFmpeg command: %s", " ".join(cmd))
 
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True)
+        finally:
+            if subtitle_tmp_dir is not None:
+                shutil.rmtree(subtitle_tmp_dir, ignore_errors=True)
         if result.returncode != 0:
             raise subprocess.CalledProcessError(
                 result.returncode, cmd, result.stdout, result.stderr

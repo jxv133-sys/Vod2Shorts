@@ -156,8 +156,8 @@ class TestRunPipelineStageOrdering:
              patch("main.transcribe", mock_transcribe), \
              patch("main.score_segments", return_value=scored), \
              patch("main.select_clips", return_value=clips), \
-             patch("main.extract_clips", return_value=["clip.mp4"]), \
-             patch("main.generate_subtitles", return_value=["clip.mp4"]), \
+             patch("main.extract_clips", return_value=[str(tmp_path / "clip.mp4")]), \
+             patch("main.generate_subtitles", return_value=[str(tmp_path / "clip.mp4")]), \
              patch("main._get_video_duration", return_value=300.0):
 
             m.run_pipeline("/fake/video.mp4", config)
@@ -432,3 +432,58 @@ class TestCreatorProfileIntegration:
         assert config.creator_id is None
         assert not hasattr(config, "creator_profile") or config.creator_profile is None
 
+
+
+# ---------------------------------------------------------------------------
+# Tests: --shorts (vertical versions)
+# ---------------------------------------------------------------------------
+
+class TestShorts:
+
+    @pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="needs ffmpeg")
+    def test_run_pipeline_shorts_produces_vertical(self, tmp_path):
+        """Regression: ShortsFormatter was an empty stub, so --shorts crashed
+        with AttributeError after all the clips had been made."""
+        import os
+        import subprocess
+        import main as m
+
+        clip_path = str(tmp_path / "clip_1_0s.mp4")
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error",
+             "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=3",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-shortest", clip_path],
+            check=True,
+        )
+        transcript = _make_transcript(1)
+        config = Config(work_dir=str(tmp_path), output_dir=str(tmp_path))
+        config.shorts_enabled = True
+
+        with patch("main.extract_audio", return_value=str(tmp_path / "a.wav")), \
+             patch("main.transcribe", return_value=transcript), \
+             patch("main.score_segments", return_value=_make_scored_segments(transcript)), \
+             patch("main.select_clips", return_value=_make_clips(1)), \
+             patch("main.extract_clips", return_value=[clip_path]), \
+             patch("main.generate_subtitles", return_value=[clip_path]), \
+             patch("main._get_video_duration", return_value=300.0), \
+             patch("pipeline.shorts_formatter.FacecamRelocator.detect_facecam", return_value=None):
+            _, _, shorts_paths = m.run_pipeline("/fake/video.mp4", config)
+
+        assert shorts_paths == [str(tmp_path / "clip_1_0s_vertical.mp4")]
+        assert os.path.exists(shorts_paths[0])
+
+    def test_shorts_flag_keeps_clean_copy(self, tmp_path):
+        import argparse
+        import main as m
+        args = argparse.Namespace(
+            output_dir=str(tmp_path), whisper_model="base", top_n=5, llm=False,
+            llm_endpoint=None, llm_model="llama3", keywords=None, no_subtitles=False,
+            no_cache=False, language="auto", no_trim_silence=False, shorts=True,
+            clip_tail_padding=1.5, creator_id=None, input_video="x.mp4", url=None,
+            quality=720,
+        )
+        assert m.build_config(args, str(tmp_path)).keep_clean_copy is True
+        args.shorts = False
+        assert m.build_config(args, str(tmp_path)).keep_clean_copy is False

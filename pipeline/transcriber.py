@@ -44,9 +44,19 @@ def _clear_model_cache() -> None:
 _VAD_GAP_THRESHOLD = 0.5  # seconds — gaps larger than this count as a silent section
 
 
-def _compute_cache_key(video_path: str, whisper_model: str, file_mtime: float) -> str:
-    """Return a hex digest uniquely identifying a (video_path, model, mtime) triple."""
-    raw = f"{video_path}|{whisper_model}|{file_mtime}"
+def _compute_cache_key(wav_path: str, whisper_model: str, language: str = "auto") -> str:
+    """Return a hex digest identifying (audio content, model, language).
+
+    The key is built from the bytes of the extracted WAV, not its path or
+    mtime: every run extracts audio into a fresh temp directory, so a
+    path-based key would never match a previous run.  Hashing 16 kHz mono
+    audio is cheap (about 115 MB per hour of video).
+    """
+    digest = hashlib.sha256()
+    with open(wav_path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    raw = f"{digest.hexdigest()}|{whisper_model}|{language}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -147,11 +157,11 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
     # ------------------------------------------------------------------
     # Cache lookup — skip Whisper if a valid cached transcript exists
     # ------------------------------------------------------------------
+    cache_key: str | None = None
     if config.use_cache:
         try:
-            mtime = os.path.getmtime(wav_path)
-            key = _compute_cache_key(wav_path, config.whisper_model, mtime)
-            cached_file = _cache_path(config.cache_dir, key)
+            cache_key = _compute_cache_key(wav_path, config.whisper_model, config.language)
+            cached_file = _cache_path(config.cache_dir, cache_key)
             if os.path.exists(cached_file):
                 with open(cached_file, encoding="utf-8") as fh:
                     data = json.load(fh)
@@ -189,11 +199,9 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
     # ------------------------------------------------------------------
     # Cache write — persist transcript so future runs can skip Whisper
     # ------------------------------------------------------------------
-    if config.use_cache:
+    if config.use_cache and cache_key is not None:
         try:
-            mtime = os.path.getmtime(wav_path)
-            key = _compute_cache_key(wav_path, config.whisper_model, mtime)
-            cached_file = _cache_path(config.cache_dir, key)
+            cached_file = _cache_path(config.cache_dir, cache_key)
             os.makedirs(config.cache_dir, exist_ok=True)
             with open(cached_file, "w", encoding="utf-8") as fh:
                 json.dump(transcript.to_dict(), fh, ensure_ascii=False, indent=2)
@@ -432,6 +440,10 @@ def _transcribe_openai_whisper(config: Config, wav_path: str, progress_callback=
             start=float(seg["start"]),
             end=float(seg["end"]),
             text=seg["text"],
+            words=[
+                WordTimestamp(word=w["word"], start=float(w["start"]), end=float(w["end"]))
+                for w in (seg.get("words") or [])
+            ],
         )
         for seg in raw_segments
     ]

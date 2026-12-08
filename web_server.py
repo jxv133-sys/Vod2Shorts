@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import sys
 import tempfile
@@ -41,7 +42,7 @@ try:
     os.environ.setdefault("SSL_CERT_FILE", certifi.where())
     os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
 except ImportError:
-    os.environ.setdefault("PYTHONHTTPSVERIFY", "0")
+    pass  # Never disable TLS verification; install certifi if downloads fail
 
 import io
 import zipfile
@@ -60,6 +61,12 @@ from pipeline.report_generator import generate_report
 from pipeline.scorer import score_segments
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
+from pipeline.models import Transcript
+from pipeline.shorts_formatter import make_vertical, vertical_output_path
+from pipeline.subtitle_generator import clean_copy_path
+import vod_cache
+from settings_schema import DEFAULT_SETTINGS
+from store import Store
 
 # ---------------------------------------------------------------------------
 # Directories
@@ -69,6 +76,8 @@ BASE_DIR = Path(__file__).parent
 UPLOADS_DIR = BASE_DIR / "uploads"
 OUTPUT_DIR = BASE_DIR / "output"
 WEB_DIR = BASE_DIR / "web"
+# Job history, settings and the VOD cache (set with --data-dir)
+DATA_DIR = BASE_DIR / "data"
 
 UPLOADS_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
@@ -76,6 +85,13 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 # When True, uploaded source videos are deleted after the job finishes (done or failed).
 # Can be disabled via --no-cleanup-uploads CLI flag.
 CLEANUP_UPLOADS: bool = True
+
+# Maximum number of pipeline jobs that run at the same time.  Whisper and
+# FFmpeg already use every CPU core, so running jobs one at a time is faster
+# overall and keeps each job's log stream separate.  Extra jobs wait in the
+# QUEUED state.  Changed via --max-concurrent-jobs.
+MAX_CONCURRENT_JOBS: int = 1
+_job_slots = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +104,8 @@ class JobStatus(str, Enum):
     DONE = "done"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    # A Discord job whose clips were all deleted by the cleanup
+    EXPIRED = "expired"
 
 
 @dataclass
@@ -101,6 +119,16 @@ class Job:
     error: str = ""
     created_at: float = field(default_factory=time.time)
     job_config_options: dict = field(default_factory=dict)
+    # Where the job came from: "upload", "gui-url" or "discord"
+    source: str = "upload"
+    source_url: str = ""
+    video_title: str = ""
+    # Latest progress event: {"stage", "total", "stage_name", "percentage"}
+    progress: dict | None = None
+    finished_at: float = 0.0
+    discord_channel_id: str = ""
+    discord_status_message_id: str = ""
+    clips_posted: bool = False
     # Cancellation signal — set this event to request cancellation
     cancel_event: threading.Event = field(default_factory=threading.Event)
     # SSE subscribers: each is a queue.Queue that receives log-line strings
@@ -115,7 +143,12 @@ class Job:
                 pass
 
     def add_progress(self, stage: int, total: int, stage_name: str = "", percentage: int = 0) -> None:
-        """Emit a progress event to all SSE subscribers (not stored in log_lines)."""
+        """Emit a progress event to all SSE subscribers (not stored in log_lines).
+
+        The latest event is also kept on ``self.progress`` so the bot can poll it.
+        """
+        self.progress = {"stage": stage, "total": total, "stage_name": stage_name,
+                         "percentage": percentage}
         msg = json.dumps({
             "type": "progress",
             "stage": stage,
@@ -250,6 +283,355 @@ def _register_job(job: Job) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Persistence (job history survives restarts)
+# ---------------------------------------------------------------------------
+
+# None until init_store() runs (in main()); persistence is then a no-op, which
+# keeps the server usable from tests and scripts that never set a data dir.
+_store: Store | None = None
+
+INTERRUPTED_ERROR = "Server restarted while this job was running"
+
+
+def init_store(data_dir: Path) -> None:
+    """Open (or create) the SQLite store in *data_dir*."""
+    global _store
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _store = Store(str(data_dir / "vod2shorts.db"))
+
+
+def _current_settings() -> dict:
+    return _store.get_settings() if _store is not None else dict(DEFAULT_SETTINGS)
+
+
+def _job_record(job: Job) -> dict:
+    return {
+        "id": job.job_id,
+        "source": job.source,
+        "source_url": job.source_url,
+        "video_title": job.video_title,
+        "video_path": job.video_path,
+        "status": str(job.status.value if isinstance(job.status, JobStatus) else job.status),
+        "error": job.error,
+        "created_at": job.created_at,
+        "finished_at": job.finished_at,
+        "output_dir": job.config.output_dir,
+        "config_options": job.job_config_options,
+        "discord_channel_id": job.discord_channel_id,
+        "discord_status_message_id": job.discord_status_message_id,
+        "clips_posted": job.clips_posted,
+    }
+
+
+# Snapshot and write happen under one lock, so a save that read the clips
+# before a change can never be written after the save that includes it.
+_persist_lock = threading.Lock()
+
+
+def _persist(job: Job) -> None:
+    """Save the job and its clips (no-op without a store)."""
+    if _store is None:
+        return
+    try:
+        with _persist_lock:
+            _store.save_job(_job_record(job))
+            _store.save_clips(job.job_id, list(job.result_clips))
+    except Exception:  # noqa: BLE001 — never let a disk hiccup kill a job
+        logging.getLogger(__name__).exception("Failed to save job %s", job.job_id)
+
+
+def _load_jobs_from_store() -> None:
+    """Register every saved job. Jobs that were queued or running when the
+    server stopped are marked failed; interrupted vertical renders re-queue."""
+    if _store is None:
+        return
+    for rec in _store.load_jobs():
+        if _get_job(rec["id"]) is not None:
+            continue
+        cfg = Config(work_dir=tempfile.gettempdir(), output_dir=rec.get("output_dir") or str(OUTPUT_DIR))
+        options = rec.get("config_options") or {}
+        cfg.subtitle_style = options.get("subtitle_style", cfg.subtitle_style)
+        job = Job(job_id=rec["id"], video_path=rec.get("video_path") or "", config=cfg)
+        try:
+            job.status = JobStatus(rec.get("status") or "failed")
+        except ValueError:
+            job.status = JobStatus.FAILED
+        job.error = rec.get("error") or ""
+        job.created_at = rec.get("created_at") or job.created_at
+        job.finished_at = rec.get("finished_at") or 0.0
+        job.job_config_options = options
+        job.source = rec.get("source") or "upload"
+        job.source_url = rec.get("source_url") or ""
+        job.video_title = rec.get("video_title") or ""
+        job.discord_channel_id = rec.get("discord_channel_id") or ""
+        job.discord_status_message_id = rec.get("discord_status_message_id") or ""
+        job.clips_posted = bool(rec.get("clips_posted"))
+        for clip in rec.get("clips", []):
+            clip["why_chosen"] = ""
+            report = clip.get("report_path")
+            if report and os.path.exists(report):
+                try:
+                    with open(report, encoding="utf-8") as fh:
+                        clip["why_chosen"] = fh.read()
+                except OSError:
+                    pass
+            job.result_clips.append(clip)
+        interrupted = job.status in (JobStatus.QUEUED, JobStatus.RUNNING)
+        if interrupted:
+            job.status = JobStatus.FAILED
+            job.error = INTERRUPTED_ERROR
+            job.finished_at = job.finished_at or time.time()
+        _register_job(job)
+        if interrupted:
+            _persist(job)
+        for clip in job.result_clips:
+            if clip.get("vertical_status") in ("queued", "running"):
+                clip["vertical_status"] = "none"
+                _queue_vertical(job, clip)
+
+
+# ---------------------------------------------------------------------------
+# Clips: lookup, review rules, files
+# ---------------------------------------------------------------------------
+
+REVIEW_STATES = ("unreviewed", "kept", "discarded")
+DISCARD_GRACE_SECONDS = 3600.0
+_review_lock = threading.Lock()
+
+
+def _all_jobs() -> list[Job]:
+    with _jobs_lock:
+        return list(_jobs.values())
+
+
+def _find_clip(clip_id: str) -> tuple[Job, dict] | None:
+    for job in _all_jobs():
+        for clip in job.result_clips:
+            if clip.get("clip_id") == clip_id:
+                return job, clip
+    return None
+
+
+def _find_clip_by_message(message_id: str) -> tuple[Job, dict] | None:
+    if not message_id:
+        return None
+    for job in _all_jobs():
+        for clip in job.result_clips:
+            if clip.get("discord_message_id") == message_id:
+                return job, clip
+    return None
+
+
+def set_clip_review(clip_id: str, review: str, now: float) -> dict:
+    """Apply a review to a clip and return the clip.
+
+    kept: clears any pending discard and queues a vertical version (when the
+    vertical_on_keep setting is on and none exists yet). discarded: files are
+    deleted by the maintenance loop an hour later unless the clip is kept
+    again first. unreviewed: back to neutral.
+
+    Raises:
+        ValueError: unknown review state.
+        KeyError: no clip with that id.
+    """
+    if review not in REVIEW_STATES:
+        raise ValueError(f"review must be one of {', '.join(REVIEW_STATES)}")
+    found = _find_clip(clip_id)
+    if found is None:
+        raise KeyError(clip_id)
+    job, clip = found
+    queue_vertical = False
+    with _review_lock:
+        clip["review"] = review
+        clip["reviewed_at"] = now
+        if review == "discarded":
+            clip["discard_after"] = now + DISCARD_GRACE_SECONDS
+        else:
+            clip["discard_after"] = 0.0
+        if (review == "kept" and _current_settings().get("vertical_on_keep", True)
+                and clip.get("vertical_status", "none") in ("none", "failed")):
+            clip["vertical_status"] = "queued"
+            queue_vertical = True
+    _persist(job)
+    if queue_vertical:
+        _queue_vertical(job, clip)
+    return clip
+
+
+CLIP_FILE_SUFFIXES = (".mp4", ".srt", "_why_chosen.txt", "_thumb.jpg", "_preview.mp4",
+                      "_clean.mp4", "_vertical.mp4")
+
+
+def _delete_clip_files(clip: dict) -> tuple[list[str], list[str]]:
+    """Delete a clip and every file made from it. Returns (deleted, errors)."""
+    base = os.path.splitext(clip["path"])[0]
+    deleted: list[str] = []
+    errors: list[str] = []
+    paths = [base + suffix for suffix in CLIP_FILE_SUFFIXES]
+    if clip.get("vertical_path") and clip["vertical_path"] not in paths:
+        paths.append(clip["vertical_path"])
+    for path in paths:
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+                deleted.append(path)
+            except OSError as exc:
+                errors.append(f"Failed to delete {path}: {exc}")
+    return deleted, errors
+
+
+# ---------------------------------------------------------------------------
+# Vertical versions made when a clip is kept (one at a time)
+# ---------------------------------------------------------------------------
+
+_vertical_queue: queue.Queue = queue.Queue()
+_vertical_worker_started = False
+_vertical_worker_lock = threading.Lock()
+
+
+def _queue_vertical(job: Job, clip: dict) -> None:
+    global _vertical_worker_started
+    clip["vertical_status"] = "queued"
+    with _vertical_worker_lock:
+        if not _vertical_worker_started:
+            threading.Thread(target=_vertical_worker, daemon=True, name="keep-vertical-worker").start()
+            _vertical_worker_started = True
+    _vertical_queue.put((job, clip))
+
+
+def _vertical_worker() -> None:
+    while True:
+        job, clip = _vertical_queue.get()
+        try:
+            _render_vertical(job, clip)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Vertical render crashed for %s", clip.get("clip_id"))
+            clip["vertical_status"] = "failed"
+            _persist(job)
+        finally:
+            _vertical_queue.task_done()
+
+
+def _render_vertical(job: Job, clip: dict) -> None:
+    _log = logging.getLogger(__name__)
+    if not os.path.exists(clip["path"]):
+        clip["vertical_status"] = "failed"
+        _persist(job)
+        return
+    clip["vertical_status"] = "running"
+    _persist(job)
+    clean = clean_copy_path(clip["path"])
+    source = clean if os.path.exists(clean) else clip["path"]
+    transcript = None
+    transcript_path = Path(job.config.output_dir) / "transcript.json"
+    if transcript_path.exists():
+        try:
+            with open(transcript_path, encoding="utf-8") as fh:
+                transcript = Transcript.from_dict(json.load(fh))
+        except (OSError, ValueError, KeyError) as exc:
+            _log.warning("Couldn't read %s: %s", transcript_path, exc)
+    cfg = Config(work_dir=tempfile.gettempdir(), output_dir=job.config.output_dir)
+    cfg.subtitle_style = job.job_config_options.get("subtitle_style", cfg.subtitle_style)
+    try:
+        out = make_vertical(source, vertical_output_path(clip["path"]), cfg, transcript,
+                            float(clip.get("start", 0.0)), float(clip.get("end", 0.0)))
+    except PipelineError as exc:
+        _log.warning("Vertical version failed for %s: %s", clip["path"], exc)
+        clip["vertical_status"] = "failed"
+        _persist(job)
+        return
+    clip["vertical_path"] = out
+    clip["vertical_status"] = "done"
+    if source == clean:
+        try:
+            os.remove(clean)
+        except OSError:
+            pass
+    _persist(job)
+
+
+# ---------------------------------------------------------------------------
+# Maintenance: discards after the grace period, expiry, VOD cache
+# ---------------------------------------------------------------------------
+
+MAINTENANCE_INTERVAL_SECONDS = 600
+
+
+def maintenance_tick(now: float) -> dict:
+    """Delete what's due and return counts of what went.
+
+    1. Discarded clips whose grace period has passed.
+    2. Unreviewed clips of Discord jobs ``cache_days`` after the job finished
+       (GUI jobs never expire; kept clips never go). A Discord job left with
+       no clips becomes EXPIRED and its folder is removed.
+    3. Cached VODs ``cache_days`` after download that no queued/running job uses.
+    """
+    counts = {"discarded": 0, "expired": 0, "vod_cache": 0}
+    cache_days = int(_current_settings().get("cache_days", 10))
+    expiry_seconds = cache_days * 86400
+    jobs = _all_jobs()
+    _log = logging.getLogger(__name__)
+
+    for job in jobs:
+        expired_job = (job.source == "discord" and job.status == JobStatus.DONE
+                       and job.finished_at and job.finished_at + expiry_seconds <= now)
+        keep: list[dict] = []
+        changed = False
+        with _review_lock:
+            for clip in job.result_clips:
+                review = clip.get("review", "unreviewed")
+                due_discard = (review == "discarded" and clip.get("discard_after")
+                               and clip["discard_after"] <= now)
+                due_expiry = expired_job and review == "unreviewed"
+                if due_discard or due_expiry:
+                    _delete_clip_files(clip)
+                    counts["discarded" if due_discard else "expired"] += 1
+                    changed = True
+                else:
+                    keep.append(clip)
+            if changed:
+                job.result_clips[:] = keep
+        if not changed:
+            continue
+        if job.source == "discord" and not keep and job.status == JobStatus.DONE:
+            job.status = JobStatus.EXPIRED
+            out_dir = job.config.output_dir
+            try:
+                transcript_json = os.path.join(out_dir, "transcript.json")
+                if os.path.exists(transcript_json):
+                    os.remove(transcript_json)
+                os.rmdir(out_dir)
+            except OSError:
+                pass  # folder still holds other files; leave it
+        _persist(job)
+
+    if _store is not None:
+        in_use = {j.video_path for j in jobs if j.status in (JobStatus.QUEUED, JobStatus.RUNNING)}
+        for entry in vod_cache.expired_entries(_store.cache_list(), now, cache_days, in_use):
+            try:
+                if os.path.exists(entry["path"]):
+                    os.remove(entry["path"])
+            except OSError as exc:
+                _log.warning("Couldn't delete cached VOD %s: %s", entry["path"], exc)
+                continue
+            _store.cache_delete(entry["key"])
+            counts["vod_cache"] += 1
+
+    if any(counts.values()):
+        _log.info("[Maintenance] Removed %s", counts)
+    return counts
+
+
+def _maintenance_loop() -> None:
+    while True:
+        try:
+            maintenance_tick(time.time())
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Maintenance pass failed")
+        time.sleep(MAINTENANCE_INTERVAL_SECONDS)
+
+
+# ---------------------------------------------------------------------------
 # Logging handler — forwards pipeline log records to the active job's SSE stream
 # ---------------------------------------------------------------------------
 
@@ -296,12 +678,142 @@ class _CancelledError(Exception):
 
 
 def _run_pipeline_for_job(job: Job) -> None:
+    """Wait for a free job slot, then run the pipeline for *job*.
+
+    Jobs stay QUEUED until a slot frees up.  A job cancelled while it waits
+    never takes a slot: ``_execute_pipeline`` sees the cancel event at its
+    first checkpoint and finishes the job as CANCELLED.
+    """
+    slots = _job_slots
+    acquired = slots.acquire(blocking=False)
+    if not acquired:
+        job.add_log(f"[Job {job.job_id[:8]}] Queued — waiting for an earlier job to finish")
+        while not job.cancel_event.is_set():
+            if slots.acquire(timeout=0.5):
+                acquired = True
+                break
+    try:
+        _execute_pipeline(job)
+    finally:
+        if acquired:
+            slots.release()
+
+
+def _clip_title(clip, scored_segments) -> str:
+    """The LLM title of the clip's best-scoring segment ("" without the LLM).
+
+    Same seed lookup as the why-chosen report.
+    """
+    candidates = [scored_segments[i] for i in clip.segment_indices
+                  if 0 <= i < len(scored_segments)]
+    if not candidates:
+        return ""
+    seed = max(candidates, key=lambda s: s.clip_score)
+    meta = getattr(seed, "llm_metadata", None)
+    return (meta.title or "") if meta else ""
+
+
+def _title_folder_name(title: str, job_id: str) -> str:
+    """Job folder name for link jobs: '<safe title>_<short job id>'."""
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", title).strip("_")[:60]
+    return f"{safe or 'video'}_{job_id[:8]}"
+
+
+def _download_stage(job: Job, total_stages: int) -> None:
+    """Download a link job's video and point the job at it.
+
+    Discord jobs go through the VOD cache (YouTube/Twitch only, kept for
+    cache_days). GUI link jobs download into uploads/ like an upload and are
+    deleted when the job ends.
+    """
+    def progress(pct: int) -> None:
+        job.add_progress(0, total_stages, "Downloading", pct)
+
+    quality = int(job.job_config_options.get("download_quality") or 720)
+    cookies = os.environ.get("YTDLP_COOKIES_FILE") or None
+    progress(0)
+    job.add_log(f"[Download] {job.source_url} (max {quality}p)")
+    t0 = time.time()
+    if job.source == "discord":
+        if _store is None:
+            raise PipelineError("The server has no data store; start it with --data-dir")
+        path, title = vod_cache.fetch_vod(
+            job.source_url, str(DATA_DIR / "vod_cache"), _store, quality,
+            progress_callback=progress, cancel_event=job.cancel_event, cookies_file=cookies)
+    else:
+        path = download_youtube_video(
+            job.source_url, str(UPLOADS_DIR), max_height=quality,
+            progress_callback=progress, cancel_event=job.cancel_event, cookies_file=cookies)
+        title = Path(path).stem
+    job.video_path = path
+    job.video_title = title
+    base_output = job.job_config_options.get("output_dir") or str(OUTPUT_DIR)
+    job.config.output_dir = os.path.join(base_output, _title_folder_name(title, job.job_id))
+    job.job_config_options["original_video_path"] = path
+    job.add_log(f"[Download] Done in {time.time() - t0:.1f}s — {title}")
+    job.add_log(f"[Job {job.job_id[:8]}] Output dir: {job.config.output_dir}")
+    _persist(job)
+
+
+def _apply_llm_weights(cfg: Config) -> None:
+    """Scoring weights used whenever the LLM is on (same as the GUI form)."""
+    cfg.llm_weight = 0.4
+    cfg.text_weight = 0.35
+    cfg.audio_weight = 0.25
+
+
+def _create_url_job(url: str, source: str, options: dict, discord_channel_id: str = "") -> Job:
+    """Create and start a Discord job for *url* using the saved settings.
+
+    ``options`` overrides settings for this job (keys from settings_schema).
+
+    Raises:
+        PipelineError: the LLM is on but its model isn't available.
+    """
+    settings = {**_current_settings(), **options}
+    job_id = str(uuid.uuid4())
+    cfg = Config(work_dir=tempfile.mkdtemp(prefix="highlight_web_"))
+    cfg.output_dir = str(OUTPUT_DIR)  # replaced by the job folder once the title is known
+    cfg.whisper_model = settings["whisper_model"]
+    cfg.top_n_clips = int(settings["top_n"])
+    cfg.language = settings["language"]
+    cfg.llm_enabled = bool(settings["llm_enabled"])
+    cfg.llm_model = settings["llm_model"]
+    # Vertical versions are made later from a caption-free copy
+    cfg.keep_clean_copy = True
+    if cfg.llm_enabled:
+        _apply_llm_weights(cfg)
+        from pipeline.scorer import _check_llm_model_available
+        if not _check_llm_model_available(cfg):
+            shutil.rmtree(cfg.work_dir, ignore_errors=True)
+            raise PipelineError(
+                f"LLM model '{cfg.llm_model}' isn't available. Start Ollama and run: "
+                f"ollama pull {cfg.llm_model}")
+
+    job = Job(job_id=job_id, video_path="", config=cfg)
+    job.source = source
+    job.source_url = url
+    job.discord_channel_id = discord_channel_id
+    job.job_config_options = {
+        "whisper_model": cfg.whisper_model, "top_n": cfg.top_n_clips,
+        "llm_enabled": cfg.llm_enabled, "llm_model": cfg.llm_model,
+        "language": cfg.language, "download_quality": int(settings["download_quality"]),
+        "output_dir": str(OUTPUT_DIR), "youtube_url": url,
+    }
+    _register_job(job)
+    _persist(job)
+    threading.Thread(target=_run_pipeline_for_job, args=(job,), daemon=True).start()
+    return job
+
+
+def _execute_pipeline(job: Job) -> None:
     """Execute the full pipeline for a job, posting log lines to job.add_log()."""
 
     def log(text: str) -> None:
         job.add_log(text)
 
     job.status = JobStatus.RUNNING
+    _persist(job)
     log(f"[Job {job.job_id[:8]}] Starting pipeline")
     log(f"[Job {job.job_id[:8]}] Input: {job.video_path}")
     log(f"[Job {job.job_id[:8]}] Output dir: {job.config.output_dir}")
@@ -317,6 +829,12 @@ def _run_pipeline_for_job(job: Job) -> None:
     total_stages = 7
 
     try:
+        # Stage 0: download the video for link jobs (YouTube/Twitch)
+        if job.source_url and not job.video_path:
+            if job.cancel_event.is_set():
+                raise _CancelledError()
+            _download_stage(job, total_stages)
+
         # Stage 1: Audio extraction (0% → 5%)
         if job.cancel_event.is_set():
             raise _CancelledError()
@@ -400,6 +918,8 @@ def _run_pipeline_for_job(job: Job) -> None:
         t0 = time.time()
         result_clips: list[dict] = []
         for clip, clip_path in zip(clips, final_paths):
+            if job.cancel_event.is_set():
+                raise _CancelledError()
             report_path = generate_report(clip, scored_segments, transcript, clip_path, job.config)
             why_text = ""
             try:
@@ -410,7 +930,6 @@ def _run_pipeline_for_job(job: Job) -> None:
 
             # Generate thumbnail (non-fatal)
             thumb_path = generate_thumbnail(clip_path)
-            thumbnail_name = os.path.basename(thumb_path) if thumb_path else None
 
             result_clips.append({
                 "path": clip_path,
@@ -420,9 +939,19 @@ def _run_pipeline_for_job(job: Job) -> None:
                 "timestamp_range": _format_timestamp_range(clip.start, clip.end),
                 "duration": f"{int(round(clip.end - clip.start))}s",
                 "score": f"{clip.score:.2f}",
-                "thumbnail_name": thumbnail_name,
+                "thumbnail_path": thumb_path,
                 "start": clip.start,  # Add start time for subtitle generation
                 "end": clip.end,      # Add end time for subtitle generation
+                # Identity and review state (Discord review, GUI badges)
+                "clip_id": uuid.uuid4().hex,
+                "rank": clip.rank,
+                "title": _clip_title(clip, scored_segments),
+                "review": "unreviewed",
+                "reviewed_at": 0.0,
+                "discard_after": 0.0,
+                "vertical_status": "none",
+                "vertical_path": None,
+                "discord_message_id": "",
             })
         log(f"[ReportGenerator] Done in {time.time() - t0:.1f}s — {len(result_clips)} report(s)")
         job.add_progress(7, total_stages, "Generating Reports", 100)
@@ -436,18 +965,13 @@ def _run_pipeline_for_job(job: Job) -> None:
         except Exception as exc:
             log(f"[ReportGenerator] Warning: Failed to save transcript: {exc}")
 
-        # Clean up temp dir
-        shutil.rmtree(job.config.work_dir, ignore_errors=True)
-
         job.result_clips = result_clips
         job.status = JobStatus.DONE
         log(f"[Job {job.job_id[:8]}] ✓ Pipeline complete — {len(result_clips)} clip(s) exported")
-    except _CancelledError:
+    except (_CancelledError, vod_cache.DownloadCancelled):
         job.status = JobStatus.CANCELLED
         job.error = "Cancelled by user"
         log(f"[Job {job.job_id[:8]}] ✗ Job cancelled")
-        # Clean up temp dir on cancellation
-        shutil.rmtree(job.config.work_dir, ignore_errors=True)
     except PipelineError as exc:
         job.error = str(exc)
         job.status = JobStatus.FAILED
@@ -460,9 +984,18 @@ def _run_pipeline_for_job(job: Job) -> None:
         # Remove the per-job logging handler
         pipeline_logger.removeHandler(handler)
 
-        # Delete the uploaded source video now that the job is terminal
+        # Remove the per-job temp dir (extracted WAV etc.) whatever the outcome;
+        # the streamed log already holds what is needed to debug a failure.
+        shutil.rmtree(job.config.work_dir, ignore_errors=True)
+
+        job.finished_at = time.time()
+        _persist(job)
+
+        # Delete the uploaded source video now that the job is terminal.
+        # Discord jobs read from the VOD cache, which has its own expiry.
         _logger = logging.getLogger(__name__)
-        if CLEANUP_UPLOADS and os.path.exists(job.video_path):
+        if (CLEANUP_UPLOADS and job.source != "discord" and job.video_path
+                and os.path.exists(job.video_path)):
             try:
                 os.remove(job.video_path)
                 _logger.info("[Cleanup] Deleted uploaded file: %s", job.video_path)
@@ -534,23 +1067,23 @@ def create_job():
     youtube_url = request.form.get("youtube_url", "").strip()
 
     if reuse_video_path:
-        # Re-run path: use an existing server-side file instead of uploading
-        if not os.path.exists(reuse_video_path):
+        # Re-run path: use an existing server-side file instead of uploading.
+        # Only files inside UPLOADS_DIR are accepted: the job deletes its
+        # source video when it finishes, so an arbitrary path here would let
+        # any client delete any file the server can write.
+        resolved = Path(os.path.realpath(reuse_video_path))
+        uploads_root = Path(os.path.realpath(UPLOADS_DIR))
+        if uploads_root not in resolved.parents:
+            return jsonify({"error": "reuse_video_path must point to a file in the uploads directory"}), 400
+        if not resolved.is_file():
             return jsonify({"error": "Original video file no longer exists on the server"}), 400
-        upload_path = Path(reuse_video_path)
+        upload_path = resolved
     elif youtube_url:
-        # YouTube download path
-        try:
-            quality = int(request.form.get("youtube_quality", "720"))
-        except (ValueError, TypeError):
-            quality = 720
-        try:
-            downloaded = download_youtube_video(youtube_url, str(UPLOADS_DIR), max_height=quality)
-            upload_path = Path(downloaded)
-        except PipelineError as exc:
-            return jsonify({"error": str(exc)}), 400
-        except Exception as exc:
-            return jsonify({"error": f"YouTube download failed: {exc}"}), 400
+        # Link job: the video is downloaded inside the job (stage 0), so the
+        # request returns at once and progress shows in the job's log.
+        if not youtube_url.startswith(("http://", "https://")):
+            return jsonify({"error": "Enter a full video link starting with https://"}), 400
+        upload_path = None
     else:
         if "video" not in request.files:
             return jsonify({"error": "No video file provided"}), 400
@@ -566,7 +1099,10 @@ def create_job():
 
     # Parse options from form data
     whisper_model = request.form.get("whisper_model", "base")
-    top_n = int(request.form.get("top_n", "5"))
+    try:
+        top_n = max(1, int(request.form.get("top_n", "5")))
+    except (ValueError, TypeError):
+        return jsonify({"error": "top_n must be a whole number"}), 400
     keywords_raw = request.form.get("keywords", "")
     llm_enabled = request.form.get("llm_enabled", "false").lower() == "true"
     llm_model = request.form.get("llm_model", "llama3")
@@ -605,15 +1141,24 @@ def create_job():
     adv_rep_multiplier    = _float("repetition_penalty_multiplier", 0.5)
     adv_tail_padding      = _float("clip_tail_padding", 1.5)
 
-    # Build config
-    work_dir = tempfile.mkdtemp(prefix="highlight_web_")
-    cfg = Config(work_dir=work_dir)
-    
     # Validate output_dir - ensure it's not a URL
     if output_dir.startswith(('http://', 'https://', 'ftp://')):
         return jsonify({"error": f"Invalid output directory: '{output_dir}'. Output directory must be a local file path, not a URL."}), 400
-    
-    cfg.output_dir = output_dir
+
+    # Each job writes into its own sub-folder so jobs never overwrite each
+    # other's clips, reports or transcript.json (clip names repeat between
+    # runs of the same video).
+    job_id = str(uuid.uuid4())
+    if upload_path is None:
+        # Link job: the folder is named after the video once it's downloaded
+        job_output_dir = output_dir
+    else:
+        job_output_dir = os.path.join(output_dir, _job_folder_name(upload_path, job_id))
+
+    # Build config
+    work_dir = tempfile.mkdtemp(prefix="highlight_web_")
+    cfg = Config(work_dir=work_dir)
+    cfg.output_dir = job_output_dir
     cfg.whisper_model = whisper_model
     cfg.top_n_clips = top_n
     cfg.llm_enabled = llm_enabled
@@ -644,21 +1189,28 @@ def create_job():
         cfg.keywords = [k.strip() for k in keywords_raw.split(",") if k.strip()]
 
     if llm_enabled:
-        cfg.llm_weight = 0.4
-        cfg.text_weight = 0.35
-        cfg.audio_weight = 0.25
+        _apply_llm_weights(cfg)
 
         # Validate LLM model availability
         from pipeline.scorer import _check_llm_model_available
         if not _check_llm_model_available(cfg):
+            shutil.rmtree(work_dir, ignore_errors=True)
+            # Don't leave a fresh upload behind for a job that never ran
+            if upload_path is not None and not reuse_video_path and CLEANUP_UPLOADS:
+                try:
+                    os.remove(upload_path)
+                except OSError:
+                    pass
             return jsonify({
                 "error": f"LLM model '{llm_model}' is not available. "
                         f"Make sure Ollama is running and the model is pulled: ollama pull {llm_model}"
             }), 400
 
     # Create and register job
-    job_id = str(uuid.uuid4())
-    job = Job(job_id=job_id, video_path=str(upload_path), config=cfg)
+    job = Job(job_id=job_id, video_path=str(upload_path) if upload_path else "", config=cfg)
+    if upload_path is None:
+        job.source = "gui-url"
+        job.source_url = youtube_url
     job.job_config_options = {
         "whisper_model": whisper_model,
         "top_n": top_n,
@@ -673,16 +1225,22 @@ def create_job():
         "genre": genre,
         "platform": platform,
         "language": language,
-        "original_video_path": str(upload_path),
+        "original_video_path": str(upload_path) if upload_path else "",
         "youtube_url": youtube_url,
     }
+    if upload_path is None:
+        try:
+            job.job_config_options["download_quality"] = int(request.form.get("youtube_quality", "720"))
+        except (ValueError, TypeError):
+            job.job_config_options["download_quality"] = 720
     _register_job(job)
+    _persist(job)
 
     # Launch pipeline in background thread
     t = threading.Thread(target=_run_pipeline_for_job, args=(job,), daemon=True)
     t.start()
 
-    return jsonify({"job_id": job_id, "status": JobStatus.RUNNING}), 201
+    return jsonify({"job_id": job_id, "status": job.status}), 201
 
 
 @app.route("/api/jobs/<job_id>/log-stream")
@@ -741,9 +1299,13 @@ def download_clip(job_id: str, clip_index: int):
         return jsonify({"error": "Job not complete"}), 400
     if clip_index < 0 or clip_index >= len(job.result_clips):
         return jsonify({"error": "Clip index out of range"}), 404
+    if _stale_clip_ref(job, clip_index):
+        return _STALE_CLIP_RESPONSE()
 
     clip_path = job.result_clips[clip_index]["path"]
-    if not os.path.exists(clip_path):
+    if request.args.get("vertical") == "1":
+        clip_path = job.result_clips[clip_index].get("vertical_path") or ""
+    if not clip_path or not os.path.exists(clip_path):
         return jsonify({"error": "Clip file not found on disk"}), 404
 
     return send_file(
@@ -752,6 +1314,22 @@ def download_clip(job_id: str, clip_index: int):
         download_name=os.path.basename(clip_path),
         mimetype="video/mp4",
     )
+
+
+@app.route("/api/jobs/<job_id>/clips/<int:clip_index>/thumbnail")
+def clip_thumbnail(job_id: str, clip_index: int):
+    """Serve a clip's thumbnail image (works for any output directory)."""
+    job = _get_job(job_id)
+    if job is None:
+        return jsonify({"error": "Job not found"}), 404
+    if clip_index < 0 or clip_index >= len(job.result_clips):
+        return jsonify({"error": "Clip index out of range"}), 404
+    if _stale_clip_ref(job, clip_index):
+        return _STALE_CLIP_RESPONSE()
+    thumb_path = job.result_clips[clip_index].get("thumbnail_path")
+    if not thumb_path or not os.path.exists(thumb_path):
+        return jsonify({"error": "Thumbnail not found"}), 404
+    return send_file(thumb_path, mimetype="image/jpeg")
 
 
 @app.route("/api/jobs/<job_id>/download-all")
@@ -766,7 +1344,8 @@ def download_all_clips(job_id: str):
         return jsonify({"error": "Job has fewer than 2 clips"}), 400
 
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+    # MP4 is already compressed; deflating it again only burns CPU.
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_STORED) as zf:
         for clip in job.result_clips:
             clip_path = clip["path"]
             if os.path.exists(clip_path):
@@ -803,57 +1382,15 @@ def delete_clip(job_id: str, clip_index: int):
     if clip_index < 0 or clip_index >= len(job.result_clips):
         return jsonify({"error": "Invalid clip index"}), 400
     
-    clip = job.result_clips[clip_index]
-    deleted_files = []
-    errors = []
-    
-    # Delete the main clip file
-    if os.path.exists(clip.path):
-        try:
-            os.remove(clip.path)
-            deleted_files.append(clip.path)
-        except Exception as e:
-            errors.append(f"Failed to delete {clip.path}: {str(e)}")
-    
-    # Delete the "why chosen" report
-    base = os.path.splitext(clip.path)[0]
-    why_path = base + "_why_chosen.txt"
-    if os.path.exists(why_path):
-        try:
-            os.remove(why_path)
-            deleted_files.append(why_path)
-        except Exception as e:
-            errors.append(f"Failed to delete {why_path}: {str(e)}")
-    
-    # Delete the SRT subtitle file
-    srt_path = base + ".srt"
-    if os.path.exists(srt_path):
-        try:
-            os.remove(srt_path)
-            deleted_files.append(srt_path)
-        except Exception as e:
-            errors.append(f"Failed to delete {srt_path}: {str(e)}")
-    
-    # Delete the thumbnail
-    thumb_path = base + "_thumb.jpg"
-    if os.path.exists(thumb_path):
-        try:
-            os.remove(thumb_path)
-            deleted_files.append(thumb_path)
-        except Exception as e:
-            errors.append(f"Failed to delete {thumb_path}: {str(e)}")
-    
-    # Delete the vertical shorts version if it exists
-    if clip.shorts_path and os.path.exists(clip.shorts_path):
-        try:
-            os.remove(clip.shorts_path)
-            deleted_files.append(clip.shorts_path)
-        except Exception as e:
-            errors.append(f"Failed to delete {clip.shorts_path}: {str(e)}")
-    
-    # Remove the clip from the job's result_clips list
-    job.result_clips.pop(clip_index)
-    
+    with _review_lock:
+        if _stale_clip_ref(job, clip_index):
+            return _STALE_CLIP_RESPONSE()
+        clip = job.result_clips[clip_index]
+        deleted_files, errors = _delete_clip_files(clip)
+        # Remove the clip from the job's result_clips list
+        job.result_clips.pop(clip_index)
+    _persist(job)
+
     return jsonify({
         "success": True,
         "deleted_files": deleted_files,
@@ -1822,7 +2359,17 @@ def confirm_placement_endpoint():
             return jsonify({"error": "facecam_region.width must be > 0"}), 400
         if facecam_region.height <= 0:
             return jsonify({"error": "facecam_region.height must be > 0"}), 400
-        
+
+        # A region that starts outside the frame cannot be clamped into it
+        # (the clamped width/height would be zero or negative).
+        if facecam_region.x >= frame_width or facecam_region.y >= frame_height:
+            return jsonify({
+                "error": (
+                    f"facecam_region starts outside the {frame_width}x{frame_height} frame "
+                    f"(x={facecam_region.x}, y={facecam_region.y})"
+                )
+            }), 400
+
         # Clamp region to stay within frame bounds
         if facecam_region.x + facecam_region.width > frame_width:
             old_width = facecam_region.width
@@ -1888,7 +2435,9 @@ def confirm_placement_endpoint():
             canvas_layout=session.canvas_layout,
             settings=settings or {},
             clips=clips,
-            output_dir=str(OUTPUT_DIR),
+            # Same folder as the job's clips — that is where transcript.json
+            # (needed for subtitle burning) was saved.
+            output_dir=job.config.output_dir,
             status="queued",
         )
 
@@ -2310,30 +2859,64 @@ def _format_timestamp_range(start: float, end: float) -> str:
 
 
 def _job_summary(job: Job) -> dict:
+    video_name = job.video_title or os.path.basename(job.video_path) or job.source_url
     return {
         "job_id": job.job_id,
         "status": job.status,
-        "video_name": os.path.basename(job.video_path),
+        "video_name": video_name,
         "created_at": job.created_at,
         "clip_count": len(job.result_clips),
         "error": job.error,
+        "source": job.source,
     }
+
+
+def _stale_clip_ref(job: Job, clip_index: int) -> bool:
+    """True when the request names a clip_id that's no longer at *clip_index*.
+
+    Indexes shift when clips are removed (by a delete or by the maintenance
+    loop), so the GUI sends the clip_id it means along with the index.
+    """
+    wanted = request.args.get("clip_id")
+    return bool(wanted) and job.result_clips[clip_index].get("clip_id") != wanted
+
+
+def _STALE_CLIP_RESPONSE():
+    return jsonify({"error": "The clip list changed — refresh and try again"}), 409
+
+
+def _clip_query(clip: dict, extra: str = "") -> str:
+    params = [f"clip_id={clip['clip_id']}"] if clip.get("clip_id") else []
+    if extra:
+        params.append(extra)
+    return ("?" + "&".join(params)) if params else ""
 
 
 def _job_detail(job: Job) -> dict:
     clips = []
     for i, c in enumerate(job.result_clips):
-        thumbnail_name = c.get("thumbnail_name")
+        has_thumbnail = bool(c.get("thumbnail_path"))
         clips.append({
             "index": i,
             "name": c["name"],
             "path": c["path"],  # Add actual file path for mini-editor
-            "download_url": f"/api/jobs/{job.job_id}/clips/{i}/download",
+            "download_url": f"/api/jobs/{job.job_id}/clips/{i}/download{_clip_query(c)}",
             "why_chosen": c.get("why_chosen", ""),
             "timestamp_range": c.get("timestamp_range", ""),
             "duration": c.get("duration", ""),
             "score": c.get("score", ""),
-            "thumbnail_url": f"/output/{thumbnail_name}" if thumbnail_name else None,
+            "thumbnail_url": (f"/api/jobs/{job.job_id}/clips/{i}/thumbnail{_clip_query(c)}"
+                              if has_thumbnail else None),
+            "clip_id": c.get("clip_id", ""),
+            "title": c.get("title", ""),
+            "review": c.get("review", "unreviewed"),
+            "vertical_status": c.get("vertical_status", "none"),
+            # The GUI shows a "Shorts" download button when this is set
+            "shorts_download_url": (f"/api/jobs/{job.job_id}/clips/{i}/download"
+                                    f"{_clip_query(c, 'vertical=1')}"
+                                    if c.get("vertical_status") == "done" and c.get("vertical_path")
+                                    else None),
+            "shorts_name": os.path.basename(c["vertical_path"]) if c.get("vertical_path") else "",
         })
     # Signal to the frontend that vertical formatting is available
     format_to_vertical_available = (
@@ -2345,6 +2928,9 @@ def _job_detail(job: Job) -> dict:
         "clips": clips,
         "config_options": job.job_config_options,
         "format_to_vertical_available": format_to_vertical_available,
+        "source_url": job.source_url,
+        "video_title": job.video_title,
+        "progress": job.progress,
     }
 
 
@@ -2356,9 +2942,18 @@ def _safe_filename(filename: str) -> str:
     # Keep only alphanumeric, dash, underscore, dot
     safe_stem = "".join(c if c.isalnum() or c in "-_." else "_" for c in stem)
     safe_stem = safe_stem[:80] or "video"
-    # Prepend timestamp to avoid collisions
+    # Prepend timestamp + random tag so two uploads of the same file never
+    # share a path (one job's cleanup would delete the other's input).
     ts = int(time.time())
-    return f"{ts}_{safe_stem}{suffix}"
+    return f"{ts}_{uuid.uuid4().hex[:6]}_{safe_stem}{suffix}"
+
+
+def _job_folder_name(video_path: str | Path, job_id: str) -> str:
+    """Name of a job's output sub-folder: '<video stem>_<short job id>'."""
+    # Drop the "<timestamp>_<tag>_" prefix _safe_filename adds to uploads
+    stem = re.sub(r"^\d{10}_[0-9a-f]{6}_", "", Path(video_path).stem)
+    safe_stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)[:60]
+    return f"{safe_stem or 'video'}_{job_id[:8]}"
 
 
 # ---------------------------------------------------------------------------
@@ -2368,25 +2963,42 @@ def _safe_filename(filename: str) -> str:
 def main() -> None:
     import argparse
 
-    global UPLOADS_DIR, OUTPUT_DIR, CLEANUP_UPLOADS
+    global UPLOADS_DIR, OUTPUT_DIR, DATA_DIR, CLEANUP_UPLOADS, _job_slots
 
     parser = argparse.ArgumentParser(description="Video Highlight Generator Web Server")
     parser.add_argument("--uploads-dir", default=str(UPLOADS_DIR),
                         help="Directory for uploaded videos (default: ./uploads)")
     parser.add_argument("--output-dir", default=str(OUTPUT_DIR),
                         help="Default output directory for clips (default: ./output)")
+    parser.add_argument("--data-dir", default=str(DATA_DIR),
+                        help="Job history, settings and the VOD cache (default: ./data)")
     parser.add_argument("--port", type=int, default=6800,
                         help="Port to listen on (default: 6800)")
     parser.add_argument("--host", default="0.0.0.0",
                         help="Host to bind to (default: 0.0.0.0)")
     parser.add_argument("--no-cleanup-uploads", action="store_true",
                         help="Keep uploaded videos after job completion (default: delete them)")
+    parser.add_argument("--max-concurrent-jobs", type=int, default=MAX_CONCURRENT_JOBS,
+                        help="Pipeline jobs allowed to run at once; extra jobs queue "
+                             "(default: 1). Logs of parallel jobs may interleave.")
     args = parser.parse_args()
+
+    if args.max_concurrent_jobs < 1:
+        parser.error("--max-concurrent-jobs must be at least 1")
+    _job_slots = threading.BoundedSemaphore(args.max_concurrent_jobs)
 
     UPLOADS_DIR = Path(args.uploads_dir)
     OUTPUT_DIR = Path(args.output_dir)
+    DATA_DIR = Path(args.data_dir)
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    init_store(DATA_DIR)
+    swept = vod_cache.sweep_partial_downloads(str(DATA_DIR / "vod_cache"))
+    if swept:
+        print(f"Removed {swept} interrupted download(s) from the VOD cache")
+    _load_jobs_from_store()
+    threading.Thread(target=_maintenance_loop, daemon=True, name="maintenance").start()
 
     if args.no_cleanup_uploads:
         CLEANUP_UPLOADS = False
@@ -2395,9 +3007,19 @@ def main() -> None:
     print(f"  Listening on: http://{args.host}:{args.port}")
     print(f"  Uploads dir:  {UPLOADS_DIR}")
     print(f"  Output dir:   {OUTPUT_DIR}")
+    print(f"  Data dir:     {DATA_DIR}")
+    if os.environ.get("VOD2SHORTS_API_TOKEN"):
+        print("  Bot API:      enabled")
     print()
 
     app.run(host=args.host, port=args.port, threaded=True, debug=False)
+
+
+# Bot API (/api/bot). Built from this module object so it works whether the
+# server runs as __main__ or is imported.
+from bot_api import create_bot_blueprint  # noqa: E402
+
+app.register_blueprint(create_bot_blueprint(sys.modules[__name__]))
 
 
 if __name__ == "__main__":
