@@ -272,6 +272,7 @@
     - Creates and starts a job whose first stage downloads:
       - `source="discord"` → `fetch_vod` into `DATA_DIR/vod_cache`;
       - `"gui-url"` → `download_youtube_video` into `UPLOADS_DIR`.
+      - Both pass `os.environ.get("YTDLP_COOKIES_FILE") or None` as the cookies file (yt-dlp `cookiefile`).
     - Sets `job.video_path`, `video_title` and the job folder (`_job_folder_name`) after the download.
     - `create_job`'s `youtube_url` branch now calls this and returns 201 immediately.
   - Clip dicts in `result_clips` gain:
