@@ -172,6 +172,26 @@ Phase 1 and tasks 6–9.3 of Phase 2 are done. Open items, by task number in
     reuse downloads from `data/vod_cache/`.
   - Link jobs started from the web UI still download fresh each time and
     delete the file afterwards. They could share the bot's cache.
+- **Discord bot loose ends** (from the final review; none lose kept clips)
+  - The "vertical rendering…" footer can stay stuck if rendering takes over
+    ~20 minutes or the bot restarts meanwhile. The file is still made.
+  - A clip discarded while its vertical is rendering can leave an orphan
+    `_vertical.mp4`.
+  - If posting a clip's message id to the server fails, a retry can post the
+    clip twice. A Discord error while resolving a job's channel stops that
+    job's follower, which is retried at every bot restart.
+  - The bot's per-message lock table grows for its lifetime.
+  - `discord.py>=2.4` allows 2.4.x releases that report a 25 MiB upload
+    limit for unboosted servers (the real limit is 10 MiB), which makes
+    every preview fall back to text. Pin `>=2.5`.
+  - With `--max-concurrent-jobs` above 1: re-downloading a cached VOD at a
+    higher quality can delete a file another job is reading if the file
+    extension changes, and two preview requests for the same clip share a
+    temp file name.
+- **Web UI review display**
+  - There's a "Kept" badge but no "Unreviewed" one; rank numbers skip
+    hidden (discarded) clips; "Download All" includes clips still in their
+    one-hour discard grace period.
 - **Bot API runs over plain HTTP**
   - Fine inside docker-compose's private network or on one machine. Across
     machines, put the web server behind HTTPS, since the API token is sent
