@@ -1,11 +1,16 @@
 # Changelog
 
-## Remote Ollama - December 2026
+## Remote Ollama, public bot replies - December 2026
 
 ### Removed
 - The `ollama` and `ollama-init` services and the `ollama_models/` folder
   from docker-compose. LLM scoring now uses an Ollama server you run
   elsewhere: set `OLLAMA_HOST` in `.env`. Scoring stays off by default.
+
+### Changed
+- Bot replies (`/jobs`, `/settings`, `/cache`, `/cancel`, errors, and the
+  "started a job" note from `/clip`) are visible to everyone in the channel
+  instead of only to the person who ran the command.
 
 ## Discord bot - December 2026
 

@@ -64,9 +64,9 @@ class GuildOnlyTree(app_commands.CommandTree):
         text = "Something went wrong running that command — check the bot's logs."
         try:
             if interaction.response.is_done():
-                await interaction.followup.send(text, ephemeral=True)
+                await interaction.followup.send(text)
             else:
-                await interaction.response.send_message(text, ephemeral=True)
+                await interaction.response.send_message(text)
         except discord.HTTPException:
             pass
 
@@ -413,13 +413,16 @@ async def _reacted(reaction: discord.Reaction, user_id: int) -> bool:
 # -- slash commands -----------------------------------------------------------------
 
 async def _deferred(interaction: discord.Interaction, make_text) -> None:
-    """Defer privately, run *make_text*, and send its text (or the API's error)."""
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    """Defer, run *make_text*, and send its text (or the API's error).
+
+    Replies are public so everyone in the channel sees them.
+    """
+    await interaction.response.defer(thinking=True)
     try:
         text = await make_text()
     except ApiError as exc:
         text = f"❌ {exc.message}"
-    await interaction.followup.send(_clamp(text), ephemeral=True)
+    await interaction.followup.send(_clamp(text))
 
 
 def build_client(config: BotConfig) -> VodBot:
@@ -439,15 +442,15 @@ def build_client(config: BotConfig) -> VodBot:
         channel = interaction.channel
         only = config.channel_id
         if only and (channel is None or channel.id != only):
-            await interaction.response.send_message(f"Use /clip in <#{only}>.", ephemeral=True)
+            await interaction.response.send_message(f"Use /clip in <#{only}>.")
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(thinking=True)
         overrides = {k: v for k, v in (("clips", clips), ("quality", quality), ("llm", llm))
                      if v is not None}
         try:
             job_id = await api().create_job(link.strip(), str(channel.id), overrides)
         except ApiError as exc:
-            await interaction.followup.send(_clamp(f"❌ {exc.message}"), ephemeral=True)
+            await interaction.followup.send(_clamp(f"❌ {exc.message}"))
             return
 
         placeholder = {"job_id": job_id, "status": "queued", "source_url": link.strip(),
@@ -461,7 +464,7 @@ def build_client(config: BotConfig) -> VodBot:
                 pass
             await interaction.followup.send(
                 "❌ I can't post in this channel, so I cancelled the job. "
-                "Check my Send Messages permission here.", ephemeral=True)
+                "Check my Send Messages permission here.")
             return
         thread = None
         try:
@@ -473,8 +476,10 @@ def build_client(config: BotConfig) -> VodBot:
             await api().set_job_discord(job_id, str(clip_channel.id), str(status.id))
         except ApiError as exc:
             logger.warning("Couldn't save Discord ids for %s: %s", job_id, exc.message)
-        await interaction.followup.send(f"Started — follow along in {clip_channel.mention}",
-                                        ephemeral=True)
+        # <link> stops Discord from embedding the video a second time
+        await interaction.followup.send(_clamp(
+            f"🎬 {interaction.user.mention} started a job for <{link.strip()}> — "
+            f"follow along in {clip_channel.mention}"))
         client.start_following(job_id, Targets(
             channel.get_partial_message(status.id), clip_channel, thread))
 
