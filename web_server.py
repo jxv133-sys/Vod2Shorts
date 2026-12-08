@@ -787,8 +787,8 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
         if not _check_llm_model_available(cfg):
             shutil.rmtree(cfg.work_dir, ignore_errors=True)
             raise PipelineError(
-                f"LLM model '{cfg.llm_model}' isn't available. Start Ollama and run: "
-                f"ollama pull {cfg.llm_model}")
+                f"LLM model '{cfg.llm_model}' isn't available at {cfg.llm_endpoint} "
+                f"(set OLLAMA_HOST). On the Ollama server run: ollama pull {cfg.llm_model}")
 
     job = Job(job_id=job_id, video_path="", config=cfg)
     job.source = source

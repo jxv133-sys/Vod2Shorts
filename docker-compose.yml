@@ -11,13 +11,12 @@ services:
       # Job history, settings and the VOD cache
       - ./data:/app/data
     environment:
-      - OLLAMA_HOST=http://ollama:11434
+      # Ollama runs elsewhere; set its address in .env (only needed for LLM scoring)
+      - OLLAMA_HOST=${OLLAMA_HOST:-}
       # Turns on the Discord bot API (/api/bot); set it in .env
       - VOD2SHORTS_API_TOKEN=${VOD2SHORTS_API_TOKEN:-}
       # Optional cookies.txt for yt-dlp, as a path inside the container
       - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
-    depends_on:
-      - ollama
     restart: unless-stopped
     cpus: '5.0'
     ulimits:
@@ -37,24 +36,3 @@ services:
     depends_on:
       - app
     restart: unless-stopped
-
-  ollama:
-    image: ollama/ollama:latest
-    volumes:
-      - ./ollama_models:/root/.ollama
-    ports:
-      - "11435:11434"
-    restart: unless-stopped
-    cpus: '3.0'
-
-  ollama-init:
-    image: ollama/ollama:latest
-    volumes:
-      - ./ollama_models:/root/.ollama
-    environment:
-      - OLLAMA_HOST=http://ollama:11434
-    depends_on:
-      - ollama
-    entrypoint: >
-      sh -c "sleep 5 && ollama pull llama3.2:1b"
-    restart: "no"

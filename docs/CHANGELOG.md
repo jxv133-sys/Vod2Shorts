@@ -1,5 +1,12 @@
 # Changelog
 
+## Remote Ollama - December 2026
+
+### Removed
+- The `ollama` and `ollama-init` services and the `ollama_models/` folder
+  from docker-compose. LLM scoring now uses an Ollama server you run
+  elsewhere: set `OLLAMA_HOST` in `.env`. Scoring stays off by default.
+
 ## Discord bot - December 2026
 
 ### Added
