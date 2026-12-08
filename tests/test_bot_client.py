@@ -292,3 +292,107 @@ def test_reconcile_leaves_matching_reviews_alone(monkeypatch):
                                                      FakeReaction("❌", [8])], "discarded")
     asyncio.run(client.reconcile_reviews())
     assert client.api.calls == [] and message.edits == []
+
+
+# ---------------------------------------------------------------------------
+# Replies are visible to everyone in the channel
+# ---------------------------------------------------------------------------
+
+class FakeResponse:
+    def __init__(self, log):
+        self.log = log
+
+    async def defer(self, ephemeral=False, thinking=False):
+        self.log.append(("defer", ephemeral))
+
+    async def send_message(self, content, ephemeral=False):
+        self.log.append(("send_message", content, ephemeral))
+
+    def is_done(self):
+        return any(entry[0] == "defer" for entry in self.log)
+
+
+class FakeFollowup:
+    def __init__(self, log):
+        self.log = log
+
+    async def send(self, content, ephemeral=False):
+        self.log.append(("followup", content, ephemeral))
+
+
+class FakeThreadingChannel(FakeChannel):
+    id = 555
+    mention = "<#555>"
+
+    def get_partial_message(self, message_id):
+        return FakeMessage()
+
+
+def _interaction(channel=None):
+    log = []
+    return SimpleNamespace(response=FakeResponse(log), followup=FakeFollowup(log),
+                           channel=channel or FakeThreadingChannel(), guild_id=CFG.guild_id,
+                           user=SimpleNamespace(mention="<@42>")), log
+
+
+def _command(client, name):
+    return next(c for c in client.tree.get_commands(guild=discord.Object(CFG.guild_id))
+                if c.name == name)
+
+
+def _all_public(log):
+    return all(entry[-1] is False for entry in log)
+
+
+def test_info_command_replies_are_public():
+    client = build_client(CFG)
+
+    class Api(FakeApi):
+        async def queue(self):
+            return []
+    client.api = Api()
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "jobs").callback(interaction))
+    assert log[-1][0] == "followup" and "No jobs" in log[-1][1]
+    assert _all_public(log)
+
+
+def test_clip_rejection_is_public():
+    client = build_client(CFG)
+
+    class Api(FakeApi):
+        async def create_job(self, url, channel_id, overrides):
+            raise client_mod.ApiError(400, "That's a playlist — send one video")
+    client.api = Api()
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "clip").callback(interaction, "https://youtube.com/playlist?list=x"))
+    assert "playlist" in log[-1][1]
+    assert _all_public(log)
+
+
+def test_clip_start_is_announced_publicly(monkeypatch):
+    client = build_client(CFG)
+
+    class Api(FakeApi):
+        async def create_job(self, url, channel_id, overrides):
+            return "job-9"
+
+        async def set_job_discord(self, job_id, channel_id, status_message_id):
+            pass
+    client.api = Api()
+    monkeypatch.setattr(client, "start_following", lambda *a: None)
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "clip").callback(interaction, "https://youtu.be/abc"))
+    text = log[-1][1]
+    assert "<@42>" in text and "https://youtu.be/abc" in text
+    assert _all_public(log)
+
+
+def test_clip_in_wrong_channel_answer_is_public():
+    cfg = BotConfig(token="t", guild_id=1234, api_url="http://app:6800", api_token="k",
+                    channel_id=999)
+    client = build_client(cfg)
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "clip").callback(interaction, "https://youtu.be/abc"))
+    assert "<#999>" in log[-1][1]
+    assert _all_public(log)

@@ -68,7 +68,7 @@ python3 main.py input.mp4
 | `--top-n` | `5` | Number of highlight clips to generate |
 | `--output-dir` | `<input_folder>/highlights` | Where to save output clips |
 | `--keywords` | built-in list | Space-separated words that boost segment scores |
-| `--llm` | off | Enable local LLM scoring via Ollama |
+| `--llm` | off | Enable LLM scoring via an Ollama server |
 | `--llm-model` | `llama3` | Ollama model name |
 | `--shorts` | off | Also produce 9:16 vertical versions with animated captions |
 | `--url` | — | Download a YouTube video with yt-dlp and clip it |
@@ -84,7 +84,7 @@ python3 main.py video.mp4 --top-n 3 --whisper-model small
 # Custom keywords
 python3 main.py video.mp4 --keywords "insane" "no way" "watch this"
 
-# With local LLM scoring (requires Ollama running)
+# With LLM scoring (needs an Ollama server, see OLLAMA_HOST)
 python3 main.py video.mp4 --llm --llm-model llama3
 ```
 
@@ -123,15 +123,16 @@ For highlight detection, `base` or `small` is usually the best tradeoff.
 
 ## Optional: LLM scoring
 
-If you have [Ollama](https://ollama.ai) running locally, enable LLM scoring to get a 1–10 clip-worthiness rating per segment:
+With an [Ollama](https://ollama.com) server you can add a 1–10
+clip-worthiness rating per segment. Ollama isn't part of this project: point
+it at your server with `OLLAMA_HOST` (see [LLM scoring server](#llm-scoring-server)).
 
 ```bash
-# Start Ollama with a model
-ollama run llama3
-
-# Run with LLM scoring
-python3 main.py video.mp4 --llm
+export OLLAMA_HOST=http://YOUR_OLLAMA_SERVER:11434
+python3 main.py video.mp4 --llm --llm-model llama3.2:1b
 ```
+
+---
 
 ## Known limitations
 
@@ -245,7 +246,7 @@ keeps its own options panel.
    (`.env` needs Docker Compose 2.24 or newer to be optional; without a
    `.env` the web UI still starts and the bot exits with a message saying
    which variables are missing, then keeps being restarted. To run only the
-   web UI, start just those services: `docker compose up -d app ollama`.)
+   web UI, start just that service: `docker compose up -d app`.)
 
    Without Docker, run both from the repo folder with the same token:
 
@@ -304,96 +305,32 @@ docker compose up -d --build
 
 ---
 
-## Ollama Setup (LLM Scoring)
+## LLM scoring server
 
-Ollama provides local LLM scoring. It's optional — the pipeline works without it.
+LLM scoring is optional and off by default. It uses an Ollama server running
+elsewhere; this project doesn't install or run Ollama.
 
-### Install Ollama on Ubuntu
+- **Docker / bot:** set `OLLAMA_HOST=http://YOUR_OLLAMA_SERVER:11434` in `.env`,
+  then turn scoring on with `/settings set key:llm_enabled value:true` (or per
+  job with `/clip ... llm:true`).
+- **CLI / web server:** `export OLLAMA_HOST=...` before starting, or pass
+  `--llm-endpoint http://YOUR_OLLAMA_SERVER:11434/api/generate` to `main.py`.
+- Pull the model on the Ollama server first (`ollama pull llama3.2:1b`). A job
+  with scoring on is refused with a clear message if the model isn't there.
+- The Ollama server must listen on the network (`OLLAMA_HOST=0.0.0.0` in its
+  own environment), not only on its localhost.
 
-```bash
-curl -fsSL https://ollama.com/install.sh | sh
-```
+The pipeline asks the model to rate short text segments 1–10, so a small,
+fast model is enough:
 
-### Pull a model
+| Model | RAM | Speed | Best for |
+|-------|-----|-------|----------|
+| `qwen2.5:0.5b` | ~1GB | Very fast | Low-RAM servers |
+| `llama3.2:1b` | ~2GB | Fast | **Default** |
+| `llama3.2:3b` | ~3GB | Moderate | Better accuracy |
+| `phi3.5` | ~3GB | Moderate | Very good instruction following |
+| `llama3.1:8b` | ~5GB | Slower | Highest quality |
 
-```bash
-# Fast and lightweight — good default choice
-ollama pull llama3.2:1b
-
-# Better instruction following, still runs on CPU
-ollama pull llama3.2:3b
-
-# Best quality on CPU (needs ~5GB RAM)
-ollama pull llama3.1:8b
-
-# Fastest possible — use if speed matters more than accuracy
-ollama pull qwen2.5:0.5b
-
-# Good balance of speed and quality
-ollama pull qwen2.5:3b
-
-# Excellent instruction following, very efficient
-ollama pull phi3.5
-```
-
-### Recommended models for this use case
-
-The pipeline asks each model to rate a short text segment 1–10 for clip-worthiness. You want a model that follows simple instructions reliably and responds quickly — deep reasoning isn't needed.
-
-| Model | RAM | Speed | Quality | Best for |
-|-------|-----|-------|---------|----------|
-| `qwen2.5:0.5b` | ~1GB | Very fast | Decent | Low-RAM servers, quick jobs |
-| `llama3.2:1b` | ~2GB | Fast | Good | **Default recommendation** |
-| `qwen2.5:3b` | ~2GB | Fast | Good | Alternative to llama3.2:1b |
-| `llama3.2:3b` | ~3GB | Moderate | Better | Better accuracy, still lightweight |
-| `phi3.5` | ~3GB | Moderate | Very good | Excellent instruction following |
-| `llama3.1:8b` | ~5GB | Slower | Best | Highest quality scoring |
-
-**Recommendation**: start with `llama3.2:1b` for speed, upgrade to `phi3.5` or `llama3.1:8b` if you want more accurate scoring and have the RAM.
-
-To use a specific model:
-
-```bash
-python3 main.py video.mp4 --llm --llm-model llama3.2:1b
-# or via the web UI: enable LLM scoring and enter the model name in the options panel
-```
-
-### Run Ollama as a systemd service (starts on boot)
-
-Ollama's install script sets this up automatically. To verify:
-
-```bash
-systemctl status ollama
-```
-
-To start/stop manually:
-
-```bash
-sudo systemctl start ollama
-sudo systemctl stop ollama
-```
-
-### Connect the pipeline to a remote Ollama instance
-
-If Ollama is running on a different machine, pass its address via `--llm-endpoint`:
-
-```bash
-python3 main.py video.mp4 --llm --llm-endpoint http://YOUR_OLLAMA_HOST:11434/api/generate
-```
-
-When using Docker Compose, the `app` service connects to the `ollama` service automatically via the `OLLAMA_HOST` environment variable. No extra configuration is needed inside the app.
-
-If you bind Ollama to a different host port, set `OLLAMA_HOST` before running the CLI or web server, for example:
-
-```bash
-export OLLAMA_HOST=http://localhost:11435
-python3 main.py video.mp4 --llm
-```
-**Note:** Make sure to pull your desired LLM model in the Ollama container first:
-
-```bash
-docker compose exec ollama ollama pull llama3
-```
 ---
 
 ## Accessing from another machine
@@ -465,9 +402,10 @@ pip3 install certifi
 LLMScoringError: LLM endpoint unreachable at 'http://localhost:11434/api/generate'
 ```
 
-- Make sure Ollama is running: `ollama serve` or `systemctl start ollama`
-- Make sure you've pulled a model: `ollama pull llama3`
-- LLM scoring is optional — omit `--llm` to skip it
+- Check `OLLAMA_HOST` points at your Ollama server, and that the server
+  accepts connections from this machine (`curl $OLLAMA_HOST/api/tags`)
+- Make sure the model is pulled on that server: `ollama pull llama3.2:1b`
+- LLM scoring is optional — omit `--llm` (or turn `llm_enabled` off) to skip it
 
 ---
 
@@ -477,9 +415,9 @@ LLMScoringError: LLM endpoint unreachable at 'http://localhost:11434/api/generat
 LLM returned no parseable SCORE for window at 123.4s; defaulting to 0.0. Response: ''
 ```
 
-- The model may not be loaded: `ollama pull llama3` (or your chosen model)
+- The model may not be loaded on the Ollama server: `ollama pull llama3.2:1b`
 - Try a smaller model if the current one is too slow: `--llm-model llama3.2:1b`
-- Check Ollama logs: `ollama serve` in a separate terminal to see error messages
+- Check the Ollama server's own logs
 - LLM scoring will fall back to text+audio scoring only
 
 ---

@@ -8,10 +8,9 @@ test-footage/
 *.webm
 *.wav
 
-# Runtime data (web server uploads/outputs, Ollama model store)
+# Runtime data (web server uploads/outputs)
 output/
 uploads/
-ollama_models/
 # Job history, settings and the VOD cache
 data/
 

@@ -9,7 +9,6 @@
 # Output and uploads (mounted as volumes)
 output/
 uploads/
-ollama_models/
 
 # Python artifacts
 __pycache__/

@@ -94,10 +94,10 @@ prompts for that creator.
 
 **`--llm`**
 Enable LLM scoring. Adds hook detection and per-window quality scoring.
-Requires Ollama to be running with a model pulled.
+Requires an Ollama server (`OLLAMA_HOST`) with the model pulled.
 
 **`--llm-model MODEL`** *(default: `llama3`)*
-Ollama model name. Must be pulled before use (`ollama pull <model>`).
+Ollama model name. Must be pulled on the Ollama server (`ollama pull <model>`).
 
 ```
 llama3.2:1b  →  1.3 GB   fast, minimum viable
@@ -225,20 +225,15 @@ React ✅ to keep a clip (a vertical version is made) or ❌ to discard it
 ## Docker Compose
 
 ```bash
-# Start everything
-docker compose up -d
+# Start the web server and the bot (reads .env)
+docker compose up -d --build
 
-# Pull an LLM model into the running Ollama container
-docker compose exec ollama ollama pull llama3.2:1b    # 1.3 GB, fast
-docker compose exec ollama ollama pull llama3.2:3b    # 2.0 GB, better
-docker compose exec ollama ollama pull llama3         # 4.7 GB, best
-
-# List pulled models
-docker compose exec ollama ollama list
+# Web server only
+docker compose up -d app
 
 # View live logs
 docker compose logs -f app
-docker compose logs -f ollama
+docker compose logs -f bot
 
 # Stop
 docker compose down
@@ -250,8 +245,8 @@ docker compose down
 ## Environment variables
 
 **`OLLAMA_HOST`**
-Default Ollama endpoint URL. `--llm-endpoint` overrides it.
-Example: `export OLLAMA_HOST=http://ollama:11434`
+Your Ollama server (it runs outside this project). `--llm-endpoint` overrides it.
+Example: `export OLLAMA_HOST=http://192.168.1.50:11434`
 
 **`OMP_NUM_THREADS`**
 CPU thread count for numpy/scipy. Set in `docker-compose.yml`.
