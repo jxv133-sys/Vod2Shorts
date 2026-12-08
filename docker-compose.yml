@@ -8,8 +8,14 @@ services:
     volumes:
       - ./uploads:/app/uploads
       - ./output:/app/output
+      # Job history, settings and the VOD cache
+      - ./data:/app/data
     environment:
       - OLLAMA_HOST=http://ollama:11434
+      # Turns on the Discord bot API (/api/bot); set it in .env
+      - VOD2SHORTS_API_TOKEN=${VOD2SHORTS_API_TOKEN:-}
+      # Optional cookies.txt for yt-dlp, as a path inside the container
+      - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
     depends_on:
       - ollama
     restart: unless-stopped
@@ -18,6 +24,19 @@ services:
       nofile:
         soft: 65536
         hard: 65536
+
+  # Discord bot: starts jobs and reviews clips through the app's API
+  bot:
+    build: .
+    command: ["python3", "-m", "bot"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - VOD2SHORTS_API_URL=http://app:6800
+    depends_on:
+      - app
+    restart: unless-stopped
 
   ollama:
     image: ollama/ollama:latest

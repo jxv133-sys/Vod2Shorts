@@ -94,12 +94,6 @@ for example, at 3 hours) and charge per minute or per clip.
    - pyannote models are gated behind a Hugging Face token, so this has to
      stay an opt-in extra (`requirements-optional.txt`).
 
-7. **Non-blocking YouTube import**
-   - `/api/jobs` downloads the YouTube video inside the HTTP request, so
-     long downloads can time out the browser.
-   - Move the download into the job thread and stream its progress through
-     the existing SSE log.
-
 Further reading:
 - [OpusClip feature overview](https://www.opus.pro/blog/best-video-clipping-tools)
 - [Shotkit OpusClip review](https://shotkit.com/opus-clip-review-ai-viral-shorts/)
@@ -173,10 +167,15 @@ Phase 1 and tasks 6–9.3 of Phase 2 are done. Open items, by task number in
     client.
   - Fine on a trusted LAN. Otherwise run it with `--host 127.0.0.1` or put
     it behind a reverse proxy with auth.
-- **Jobs live in memory**
-  - Restarting the server forgets the job list. Files in `output/` are
-    kept.
-  - A small SQLite or JSON job index would let past jobs show up again.
+- **The web UI's own link imports keep no cache**
+  - Jobs now persist across restarts (`data/vod2shorts.db`), and bot jobs
+    reuse downloads from `data/vod_cache/`.
+  - Link jobs started from the web UI still download fresh each time and
+    delete the file afterwards. They could share the bot's cache.
+- **Bot API runs over plain HTTP**
+  - Fine inside docker-compose's private network or on one machine. Across
+    machines, put the web server behind HTTPS, since the API token is sent
+    with each request.
 - **Docker image**
   - The Docker image installs `requirements.txt` only, so semantic dedup and
     the openai-whisper fallback are not available in the container.

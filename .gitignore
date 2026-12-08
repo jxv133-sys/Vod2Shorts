@@ -12,6 +12,8 @@ test-footage/
 output/
 uploads/
 ollama_models/
+# Job history, settings and the VOD cache
+data/
 
 # Python
 __pycache__/

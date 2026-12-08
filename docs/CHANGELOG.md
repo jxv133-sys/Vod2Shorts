@@ -1,5 +1,38 @@
 # Changelog
 
+## Discord bot - December 2026
+
+### Added
+- **Discord bot** (`python -m bot`) for a private server: `/clip` a YouTube
+  video or Twitch VOD, watch live progress, review clips with ✅ / ❌, change
+  settings with `/settings`, see `/jobs` and `/cache`. See the README's
+  "Discord bot" section.
+- **Review rules:** ✅ keeps a clip forever and renders a 9:16 version;
+  ❌ deletes its files after an hour (✅ undoes it); unreviewed clips of bot
+  jobs are deleted after `cache_days`. Discarded clips are hidden in the web
+  UI, kept ones get a badge.
+- **VOD cache:** bot downloads are kept in `data/vod_cache/` for
+  `cache_days` (default 10) and reused.
+- **Discord previews:** small H.264 copies sized to the server's upload
+  limit. Full quality stays on the server for the web UI.
+- **Token-protected bot API** under `/api/bot`, off unless
+  `VOD2SHORTS_API_TOKEN` is set.
+- **Job history persists** in `data/vod2shorts.db` (`--data-dir`). Jobs
+  that were running when the server stopped are marked failed.
+- docker-compose `bot` service, `./data` volume and `.env.example`.
+
+### Changed
+- **Link imports download inside the job** with progress, instead of inside
+  the HTTP request, so long downloads no longer time out the browser.
+
+### Fixed
+- **`--shorts` crashed**: the Shorts formatter was an empty stub. It now
+  makes the vertical version from a caption-free copy of the clip (so
+  captions aren't burned in twice), with facecam detection and a blurred
+  background when there's no facecam.
+- **Animated captions were invisible** in vertical renders: ASS `\t()`
+  animation times were written in centiseconds instead of milliseconds.
+
 ## Cleanup and fixes - December 2026
 
 ### Removed

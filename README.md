@@ -161,7 +161,105 @@ Features:
 - Each job writes to its own folder, `<output-dir>/<video name>_<job id>/`, so runs never overwrite each other
 - Uploaded videos are deleted when the job finishes (`--no-cleanup-uploads` to keep them)
 
-Jobs are kept in memory: restarting the server clears the job list, but files in the output folder stay.
+Job history is saved in `data/vod2shorts.db` (`--data-dir` to move it), so the job list survives a restart. A job that was running when the server stopped shows as failed.
+
+Link imports download inside the job, with progress in the log, so long downloads no longer time out the browser.
+
+---
+
+## Discord bot
+
+A bot for a private Discord server: paste a YouTube or Twitch VOD link, watch
+the progress, then review the clips with ✅ / ❌. Kept clips stay on the server
+in full quality for download from the web UI; the bot only posts small
+previews (Discord limits upload size).
+
+### How it works
+
+1. `/clip link:<url>` posts a status message and starts a thread for the job.
+   The status message updates live: download %, each pipeline stage, queue
+   position, elapsed time.
+2. When the job is done, each clip is posted in the thread in rank order with
+   a preview (H.264, at most 480p, sized to fit the server's upload limit),
+   its time range, score, title and why it was picked. A clip too long for
+   the limit is posted as text, still with ✅ / ❌.
+3. React to review:
+   - ✅ **keep**: the clip is kept and a 9:16 vertical version is rendered
+     automatically (`vertical_on_keep`). Kept clips are never deleted
+     automatically. Download them from the web UI.
+   - ❌ **discard**: the clip's files are deleted an hour later. React ✅
+     within the hour to undo.
+   - If people disagree, ✅ wins. Your own latest reaction replaces your
+     earlier one (the bot removes the old one if it has Manage Messages).
+   - Discarded clips disappear from the web UI.
+
+Clips nobody reviews are deleted `cache_days` (default 10) after the job
+finished. Downloaded VODs are cached in `data/vod_cache/` for `cache_days`
+too, so asking for the same VOD again skips the download. Jobs started from
+the web UI are never expired.
+
+Only YouTube videos and Twitch VODs are accepted from the bot. Live streams,
+playlists and Twitch clips are refused with a reason.
+
+### Commands
+
+| Command | What it does |
+|---------|--------------|
+| `/clip link: [clips] [quality] [llm]` | Start a job; the options override the settings for this run |
+| `/jobs` | Running and queued jobs |
+| `/cancel job:` | Cancel a job (autocompletes) |
+| `/settings show` | Every setting and what it does |
+| `/settings set key: value:` | Change a setting |
+| `/cache` | Cached VODs, total size, days left |
+
+Settings: `top_n` (clips per VOD, 1–20), `whisper_model`, `language`
+(`auto` or a 2-letter code), `llm_enabled`, `llm_model`,
+`download_quality` (360/480/720/1080), `vertical_on_keep`, `cache_days`
+(1–60). They are stored on the server and apply to new bot jobs; the web UI
+keeps its own options panel.
+
+### Setting it up
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications),
+   create an application, open **Bot**, and copy the token (**Reset Token**).
+   No privileged intents are needed.
+2. Under **OAuth2 → URL Generator**, tick the scopes `bot` and
+   `applications.commands`, and these permissions:
+   - Send Messages, Send Messages in Threads, Create Public Threads
+   - Attach Files, Add Reactions, Read Message History
+   - Manage Messages (optional: lets the bot remove your old reaction when
+     you switch between ✅ and ❌)
+
+   Open the generated URL and add the bot to your server. The bot leaves any
+   other server it's added to and only answers in yours.
+3. Copy `.env.example` to `.env` and fill in `DISCORD_TOKEN`,
+   `DISCORD_GUILD_ID` (Developer Mode → right-click your server → Copy
+   Server ID), and a random `VOD2SHORTS_API_TOKEN`. Optionally set
+   `DISCORD_CHANNEL_ID` to allow `/clip` in one channel only.
+4. Start it:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   (`.env` needs Docker Compose 2.24 or newer to be optional; without a
+   `.env` the web UI still starts and the bot exits with a message saying
+   which variables are missing.)
+
+   Without Docker, run both from the repo folder with the same token:
+
+   ```bash
+   export VOD2SHORTS_API_TOKEN=...      # same value for both
+   python3 web_server.py
+   # in another terminal:
+   export DISCORD_TOKEN=... DISCORD_GUILD_ID=... VOD2SHORTS_API_TOKEN=...
+   export VOD2SHORTS_API_URL=http://localhost:6800
+   python3 -m bot
+   ```
+
+The bot API (`/api/bot/...`) is off unless `VOD2SHORTS_API_TOKEN` is set on
+the web server, and every request needs that token. The bot keeps no state
+of its own: restart it any time and it picks up the jobs it was following.
 
 ---
 
@@ -189,7 +287,7 @@ docker compose up -d
 # From another machine: http://<server-ip>:6800
 ```
 
-The `app` service builds from the local `Dockerfile` and mounts `./uploads` and `./output` as volumes so files persist across restarts.
+The `app` service builds from the local `Dockerfile` and mounts `./uploads`, `./output` and `./data` (job history, settings, VOD cache) as volumes so files persist across restarts. The `bot` service runs the Discord bot from the same image; it reads `.env` (see [Discord bot](#discord-bot)) and does nothing useful without it.
 
 To stop:
 

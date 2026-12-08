@@ -168,6 +168,10 @@ encoding are CPU/RAM heavy, so raise this only on a large machine.
 Keep uploaded source videos after a job completes. By default they are
 deleted to save disk space.
 
+**`--data-dir DIR`** *(default: ./data)*
+Job history and settings (`vod2shorts.db`) and the Discord bot's VOD cache
+(`vod_cache/`). Jobs survive a restart; one that was running is marked failed.
+
 ---
 
 ### Quick examples
@@ -190,6 +194,32 @@ python3 web_server.py --uploads-dir /data/uploads --output-dir /data/clips
 ```
 
 ---
+---
+
+## python -m bot — Discord bot
+
+```
+python3 -m bot
+```
+
+Configured only through environment variables (see below and `.env.example`).
+Needs the web server running with the same `VOD2SHORTS_API_TOKEN`.
+
+| Command | What it does |
+|---------|--------------|
+| `/clip link: [clips 1–20] [quality 360/480/720/1080] [llm]` | Start a job from a YouTube video or Twitch VOD |
+| `/jobs` | Running and queued jobs |
+| `/cancel job:` | Cancel a running or queued job |
+| `/settings show` | Show the settings |
+| `/settings set key: value:` | Change one (`top_n`, `whisper_model`, `language`, `llm_enabled`, `llm_model`, `download_quality`, `vertical_on_keep`, `cache_days`) |
+| `/cache` | Cached VODs and days left |
+
+React ✅ to keep a clip (a vertical version is made) or ❌ to discard it
+(deleted after an hour). Unreviewed clips and cached VODs are deleted after
+`cache_days`.
+
+---
+
 ---
 
 ## Docker Compose
@@ -228,3 +258,19 @@ CPU thread count for numpy/scipy. Set in `docker-compose.yml`.
 
 **`NUMBA_NUM_THREADS`**
 CPU thread count for librosa/numba. Set in `docker-compose.yml`.
+
+**`VOD2SHORTS_API_TOKEN`**
+Shared secret for the bot API. The web server only serves `/api/bot` when it
+is set; the bot sends it with every request.
+
+**`DISCORD_TOKEN`**, **`DISCORD_GUILD_ID`**
+The bot's token and the one server it works in. Required by `python -m bot`.
+
+**`DISCORD_CHANNEL_ID`** *(optional)*
+Allow `/clip` in this channel only.
+
+**`VOD2SHORTS_API_URL`** *(default: http://app:6800)*
+Where the bot reaches the web server. Use `http://localhost:6800` outside Docker.
+
+**`YTDLP_COOKIES_FILE`** *(optional)*
+A cookies.txt passed to yt-dlp for link downloads.
