@@ -76,8 +76,10 @@ def probe(url: str, cookies_file: str | None = None) -> dict:
     Raises:
         VodRejected: with a message suitable for showing to the Discord user.
     """
+    # extract_flat: a playlist link is answered from its listing alone, so it is
+    # refused at once instead of after reading every video in it
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
-            "skip_download": True}
+            "skip_download": True, "extract_flat": "in_playlist"}
     if cookies_file:
         opts["cookiefile"] = cookies_file
     try:
@@ -190,6 +192,22 @@ def fetch_vod(
             progress_callback(100)
         logger.info("[VodCache] Downloaded %s → %s", url, final_path)
         return final_path, title
+
+
+def sweep_partial_downloads(cache_dir: str) -> int:
+    """Delete ``<key>.part-*`` folders left by downloads a restart interrupted.
+
+    Call only when no download can be running (at server start).
+    """
+    if not os.path.isdir(cache_dir):
+        return 0
+    removed = 0
+    for name in os.listdir(cache_dir):
+        path = os.path.join(cache_dir, name)
+        if ".part-" in name and os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+            removed += 1
+    return removed
 
 
 def expired_entries(entries: list[dict], now: float, cache_days: int,

@@ -323,13 +323,19 @@ def _job_record(job: Job) -> dict:
     }
 
 
+# Snapshot and write happen under one lock, so a save that read the clips
+# before a change can never be written after the save that includes it.
+_persist_lock = threading.Lock()
+
+
 def _persist(job: Job) -> None:
     """Save the job and its clips (no-op without a store)."""
     if _store is None:
         return
     try:
-        _store.save_job(_job_record(job))
-        _store.save_clips(job.job_id, list(job.result_clips))
+        with _persist_lock:
+            _store.save_job(_job_record(job))
+            _store.save_clips(job.job_id, list(job.result_clips))
     except Exception:  # noqa: BLE001 — never let a disk hiccup kill a job
         logging.getLogger(__name__).exception("Failed to save job %s", job.job_id)
 
@@ -1293,6 +1299,8 @@ def download_clip(job_id: str, clip_index: int):
         return jsonify({"error": "Job not complete"}), 400
     if clip_index < 0 or clip_index >= len(job.result_clips):
         return jsonify({"error": "Clip index out of range"}), 404
+    if _stale_clip_ref(job, clip_index):
+        return _STALE_CLIP_RESPONSE()
 
     clip_path = job.result_clips[clip_index]["path"]
     if request.args.get("vertical") == "1":
@@ -1316,6 +1324,8 @@ def clip_thumbnail(job_id: str, clip_index: int):
         return jsonify({"error": "Job not found"}), 404
     if clip_index < 0 or clip_index >= len(job.result_clips):
         return jsonify({"error": "Clip index out of range"}), 404
+    if _stale_clip_ref(job, clip_index):
+        return _STALE_CLIP_RESPONSE()
     thumb_path = job.result_clips[clip_index].get("thumbnail_path")
     if not thumb_path or not os.path.exists(thumb_path):
         return jsonify({"error": "Thumbnail not found"}), 404
@@ -1373,6 +1383,8 @@ def delete_clip(job_id: str, clip_index: int):
         return jsonify({"error": "Invalid clip index"}), 400
     
     with _review_lock:
+        if _stale_clip_ref(job, clip_index):
+            return _STALE_CLIP_RESPONSE()
         clip = job.result_clips[clip_index]
         deleted_files, errors = _delete_clip_files(clip)
         # Remove the clip from the job's result_clips list
@@ -2859,6 +2871,27 @@ def _job_summary(job: Job) -> dict:
     }
 
 
+def _stale_clip_ref(job: Job, clip_index: int) -> bool:
+    """True when the request names a clip_id that's no longer at *clip_index*.
+
+    Indexes shift when clips are removed (by a delete or by the maintenance
+    loop), so the GUI sends the clip_id it means along with the index.
+    """
+    wanted = request.args.get("clip_id")
+    return bool(wanted) and job.result_clips[clip_index].get("clip_id") != wanted
+
+
+def _STALE_CLIP_RESPONSE():
+    return jsonify({"error": "The clip list changed — refresh and try again"}), 409
+
+
+def _clip_query(clip: dict, extra: str = "") -> str:
+    params = [f"clip_id={clip['clip_id']}"] if clip.get("clip_id") else []
+    if extra:
+        params.append(extra)
+    return ("?" + "&".join(params)) if params else ""
+
+
 def _job_detail(job: Job) -> dict:
     clips = []
     for i, c in enumerate(job.result_clips):
@@ -2867,18 +2900,20 @@ def _job_detail(job: Job) -> dict:
             "index": i,
             "name": c["name"],
             "path": c["path"],  # Add actual file path for mini-editor
-            "download_url": f"/api/jobs/{job.job_id}/clips/{i}/download",
+            "download_url": f"/api/jobs/{job.job_id}/clips/{i}/download{_clip_query(c)}",
             "why_chosen": c.get("why_chosen", ""),
             "timestamp_range": c.get("timestamp_range", ""),
             "duration": c.get("duration", ""),
             "score": c.get("score", ""),
-            "thumbnail_url": f"/api/jobs/{job.job_id}/clips/{i}/thumbnail" if has_thumbnail else None,
+            "thumbnail_url": (f"/api/jobs/{job.job_id}/clips/{i}/thumbnail{_clip_query(c)}"
+                              if has_thumbnail else None),
             "clip_id": c.get("clip_id", ""),
             "title": c.get("title", ""),
             "review": c.get("review", "unreviewed"),
             "vertical_status": c.get("vertical_status", "none"),
             # The GUI shows a "Shorts" download button when this is set
-            "shorts_download_url": (f"/api/jobs/{job.job_id}/clips/{i}/download?vertical=1"
+            "shorts_download_url": (f"/api/jobs/{job.job_id}/clips/{i}/download"
+                                    f"{_clip_query(c, 'vertical=1')}"
                                     if c.get("vertical_status") == "done" and c.get("vertical_path")
                                     else None),
             "shorts_name": os.path.basename(c["vertical_path"]) if c.get("vertical_path") else "",
@@ -2959,6 +2994,9 @@ def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     init_store(DATA_DIR)
+    swept = vod_cache.sweep_partial_downloads(str(DATA_DIR / "vod_cache"))
+    if swept:
+        print(f"Removed {swept} interrupted download(s) from the VOD cache")
     _load_jobs_from_store()
     threading.Thread(target=_maintenance_loop, daemon=True, name="maintenance").start()
 

@@ -146,3 +146,11 @@ def test_server_unreachable():
         _run("http://127.0.0.1:9", lambda api: api.get_settings())
     assert exc.value.status == 0
     assert "reach" in exc.value.message
+
+
+def test_posted_clips(base_url):
+    async def flow(api):
+        await api.set_clip_message("c1", "m-9")
+        return await api.posted_clips()
+    clips = _run(base_url, flow)
+    assert [(c["clip_id"], c["message_id"]) for c in clips] == [("c1", "m-9")]

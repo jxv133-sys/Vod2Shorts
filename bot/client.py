@@ -29,6 +29,9 @@ POLL_SECONDS = 4.0
 STATUS_EDIT_INTERVAL = 5.0
 VERTICAL_POLL_SECONDS = 15.0
 VERTICAL_POLL_LIMIT = 80  # about 20 minutes
+# Re-read reactions on posted clips this often, to catch any made while the
+# bot or the server was down
+RECONCILE_INTERVAL = 30 * 60
 DEFAULT_UPLOAD_LIMIT = 10 * 1024 * 1024
 UPLOAD_HEADROOM = 512 * 1024
 MESSAGE_LIMIT = 2000
@@ -73,7 +76,8 @@ class VodBot(discord.Client):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.guild_reactions = True
-        super().__init__(intents=intents)
+        # Titles come from video metadata: never let one ping @everyone
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.config = config
         self.guild_obj = discord.Object(config.guild_id)
         self.tree = GuildOnlyTree(self)
@@ -106,6 +110,7 @@ class VodBot(discord.Client):
         if not self._resumed:
             self._resumed = True
             asyncio.create_task(self._resume_following())
+            asyncio.create_task(self._reconcile_loop())
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         await self._leave_if_foreign(guild)
@@ -134,6 +139,43 @@ class VodBot(discord.Client):
                 self.start_following(job["job_id"])
         if jobs:
             logger.info("Resumed following %d job(s)", len(jobs))
+
+    async def _reconcile_loop(self) -> None:
+        while True:
+            try:
+                await self.reconcile_reviews()
+            except ApiError as exc:
+                logger.warning("Couldn't re-check reviews: %s", exc.message)
+            except Exception:  # noqa: BLE001 — keep the loop alive
+                logger.exception("Re-checking reviews failed")
+            await asyncio.sleep(RECONCILE_INTERVAL)
+
+    async def reconcile_reviews(self) -> None:
+        """Make every posted clip's review match the reactions on its message."""
+        for item in await self.api.posted_clips():
+            if not item.get("channel_id") or not item.get("message_id"):
+                continue
+            lock = self._message_locks.setdefault(int(item["message_id"]), asyncio.Lock())
+            async with lock:
+                try:
+                    channel = self.get_partial_messageable(int(item["channel_id"]))
+                    message = await channel.fetch_message(int(item["message_id"]))
+                except discord.HTTPException:
+                    continue  # message or channel deleted
+                counts, _ = _reaction_counts(message)
+                review = review_from_counts(counts[KEEP], counts[DISCARD])
+                if review != item.get("review"):
+                    await self._set_review(item["job_id"], item["clip_id"], review, message)
+
+    async def _set_review(self, job_id: str, clip_id: str, review: str,
+                          message: discord.Message) -> None:
+        result = await self.api.review(clip_id, review)
+        try:
+            await message.edit(content=with_footer(message.content, review_footer(result)))
+        except discord.HTTPException as exc:
+            logger.warning("Couldn't update the footer of %s: %s", message.id, exc)
+        if review == "kept" and result.get("vertical_status") in ("queued", "running"):
+            self._watch_vertical(job_id, clip_id, message)
 
     # -- following a job -----------------------------------------------------------
 
@@ -302,13 +344,7 @@ class VodBot(discord.Client):
         channel = self.get_partial_messageable(payload.channel_id)
         message = await channel.fetch_message(payload.message_id)
 
-        counts = {KEEP: 0, DISCARD: 0}
-        reactions = {}
-        for reaction in message.reactions:
-            key = str(reaction.emoji)
-            if key in counts:
-                counts[key] = reaction.count - (1 if reaction.me else 0)
-                reactions[key] = reaction
+        counts, reactions = _reaction_counts(message)
         if added:
             # The person's latest choice wins over their earlier one
             opposite = DISCARD if emoji == KEEP else KEEP
@@ -324,10 +360,7 @@ class VodBot(discord.Client):
         review = review_from_counts(counts[KEEP], counts[DISCARD])
         if review == found.get("review"):
             return
-        result = await self.api.review(found["clip_id"], review)
-        await message.edit(content=with_footer(message.content, review_footer(result)))
-        if review == "kept" and result.get("vertical_status") in ("queued", "running"):
-            self._watch_vertical(found["job_id"], found["clip_id"], message)
+        await self._set_review(found["job_id"], found["clip_id"], review, message)
 
     def _watch_vertical(self, job_id: str, clip_id: str, message: discord.Message) -> None:
         task = self._vertical_watchers.get(clip_id)
@@ -355,6 +388,19 @@ class VodBot(discord.Client):
                 except discord.HTTPException:
                     pass
                 return
+
+
+def _reaction_counts(message: discord.Message) -> tuple:
+    """People's ✅/❌ counts on *message* (the bot's own excluded), and the
+    reaction objects by emoji."""
+    counts = {KEEP: 0, DISCARD: 0}
+    reactions = {}
+    for reaction in message.reactions:
+        key = str(reaction.emoji)
+        if key in counts:
+            counts[key] = max(0, reaction.count - (1 if reaction.me else 0))
+            reactions[key] = reaction
+    return counts, reactions
 
 
 async def _reacted(reaction: discord.Reaction, user_id: int) -> bool:

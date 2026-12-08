@@ -257,3 +257,32 @@ def test_download_youtube_video_cancel(tmp_path):
     with patch("yt_dlp.YoutubeDL", FakeYDL), pytest.raises(DownloadCancelled):
         main.download_youtube_video("https://youtu.be/abc123", str(tmp_path), 720,
                                     cancel_event=cancel)
+
+
+def test_probe_reads_playlists_flat(monkeypatch):
+    """A playlist must be refused quickly, without reading every video in it."""
+    seen = {}
+
+    class Spy(FakeYDL):
+        def __init__(self, opts):
+            seen.update(opts)
+            super().__init__(opts)
+    monkeypatch.setattr(vod_cache, "_ydl", Spy)
+    probe("https://youtu.be/abc123")
+    assert seen["extract_flat"] == "in_playlist"
+
+
+def test_sweep_partial_downloads(tmp_path):
+    cache = tmp_path / "vod_cache"
+    cache.mkdir()
+    (cache / "youtube_abc.mp4").write_bytes(b"done")
+    part = cache / "youtube_xyz.part-1a2b3c4d"
+    part.mkdir()
+    (part / "xyz.mp4.part").write_bytes(b"half")
+
+    removed = vod_cache.sweep_partial_downloads(str(cache))
+
+    assert removed == 1
+    assert not part.exists()
+    assert (cache / "youtube_abc.mp4").exists()
+    assert vod_cache.sweep_partial_downloads(str(tmp_path / "missing")) == 0

@@ -116,6 +116,9 @@ class FakeApi:
     async def clip_for_message(self, message_id):
         return self.found
 
+    async def posted_clips(self):
+        return self.posted
+
     async def review(self, clip_id, review):
         self.calls.append(("review", clip_id, review))
         return {"clip_id": clip_id, "review": review,
@@ -254,4 +257,38 @@ def test_removing_last_keep_leaves_discard(monkeypatch):
 def test_ignored_reactions(monkeypatch, payload):
     client, message, _ = _reaction_setup(monkeypatch, [FakeReaction("✅", [7])])
     asyncio.run(client._on_reaction(payload, added=True))
+    assert client.api.calls == [] and message.edits == []
+
+
+def test_bot_never_pings_anyone():
+    client = build_client(CFG)
+    mentions = client.allowed_mentions
+    assert mentions is not None
+    assert (mentions.everyone, mentions.users, mentions.roles) == (False, False, False)
+
+
+def _reconcile_setup(monkeypatch, reactions, review):
+    client = build_client(CFG)
+    message = FakeMessage("🎬 Clip 1 of 1 — 0:00 → 0:30 (30s) · score 0.50\n✅ keep · ❌ discard",
+                          reactions=reactions)
+    client.api = FakeApi()
+    client.api.posted = [{"clip_id": "c1", "job_id": "job-1", "message_id": "5",
+                          "channel_id": "6", "review": review}]
+    monkeypatch.setattr(client, "get_partial_messageable", lambda cid: FakeChannel(message))
+    monkeypatch.setattr(client, "_watch_vertical", lambda *a: None)
+    return client, message
+
+
+def test_reconcile_applies_reactions_made_while_away(monkeypatch):
+    client, message = _reconcile_setup(monkeypatch, [FakeReaction("✅", [7]),
+                                                     FakeReaction("❌", [])], "unreviewed")
+    asyncio.run(client.reconcile_reviews())
+    assert ("review", "c1", "kept") in client.api.calls
+    assert message.content.endswith("✅ Kept · vertical rendering…")
+
+
+def test_reconcile_leaves_matching_reviews_alone(monkeypatch):
+    client, message = _reconcile_setup(monkeypatch, [FakeReaction("✅", []),
+                                                     FakeReaction("❌", [8])], "discarded")
+    asyncio.run(client.reconcile_reviews())
     assert client.api.calls == [] and message.edits == []

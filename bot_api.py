@@ -283,6 +283,22 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
         server._persist(job)
         return jsonify({"clip_id": clip_id, "discord_message_id": clip["discord_message_id"]})
 
+    @bp.get("/clips")
+    def posted_clips():
+        """Clips posted to Discord whose files still exist, so the bot can
+        re-read their reactions (some may have been added while it was down)."""
+        out = []
+        for job in sorted(server._all_jobs(), key=lambda j: j.created_at):
+            if job.source != "discord" or job.status != JobStatus.DONE:
+                continue
+            for clip in job.result_clips:
+                if clip.get("discord_message_id"):
+                    out.append({"clip_id": clip.get("clip_id", ""), "job_id": job.job_id,
+                                "message_id": clip["discord_message_id"],
+                                "channel_id": job.discord_channel_id,
+                                "review": clip.get("review", "unreviewed")})
+        return jsonify({"clips": out})
+
     @bp.get("/messages/<message_id>")
     def by_message(message_id):
         found = server._find_clip_by_message(message_id)

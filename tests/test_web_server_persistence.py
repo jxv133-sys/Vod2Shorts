@@ -394,7 +394,7 @@ def test_job_detail_exposes_review_and_progress(client, server):
                                   "percentage": 40}
     c0 = detail["clips"][0]
     assert c0["clip_id"] == "job-1-c1" and c0["review"] == "kept"
-    assert c0["shorts_download_url"] == "/api/jobs/job-1/clips/0/download?vertical=1"
+    assert c0["shorts_download_url"] == "/api/jobs/job-1/clips/0/download?clip_id=job-1-c1&vertical=1"
     assert detail["clips"][1]["shorts_download_url"] is None
 
     resp = client.get(c0["shorts_download_url"])
@@ -410,3 +410,67 @@ def test_delete_endpoint_removes_preview_and_clean_copy(client, server):
     assert not os.path.exists(base + "_preview.mp4")
     assert not os.path.exists(base + "_clean.mp4")
     assert len(web_server._store.load_jobs()[0]["clips"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Clip identity in GUI requests (indexes shift when maintenance removes clips)
+# ---------------------------------------------------------------------------
+
+def test_delete_with_stale_clip_id_is_refused(client, server):
+    job = _done_job(server, n=3)
+    target = job.result_clips[1]
+    # The page still thinks index 1 is clip 1 (it was removed in the background)
+    resp = client.delete("/api/jobs/job-1/clips/1/delete?clip_id=job-1-c1")
+    assert resp.status_code == 409
+    assert len(job.result_clips) == 3
+    assert os.path.exists(target["path"])
+
+
+def test_delete_with_matching_clip_id(client, server):
+    job = _done_job(server, n=3)
+    resp = client.delete("/api/jobs/job-1/clips/1/delete?clip_id=job-1-c2")
+    assert resp.status_code == 200
+    assert [c["clip_id"] for c in job.result_clips] == ["job-1-c1", "job-1-c3"]
+
+
+def test_job_detail_urls_name_the_clip(client, server):
+    _done_job(server, n=2)
+    clips = client.get("/api/jobs/job-1").get_json()["clips"]
+    assert clips[1]["download_url"].endswith("/clips/1/download?clip_id=job-1-c2")
+    assert client.get(clips[1]["download_url"]).status_code == 200
+    assert client.get("/api/jobs/job-1/clips/1/download?clip_id=job-1-c1").status_code == 409
+
+
+def test_concurrent_saves_never_leave_a_stale_review(server, monkeypatch):
+    """A save that snapshotted the clips before a review must not land after it."""
+    job = _done_job(server, n=1)
+    store = web_server._store
+    original = store.save_clips
+    first_snapshot_taken = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow_save(job_id, clips):
+        calls.append(1)
+        snapshot = [dict(c) for c in clips]
+        if len(calls) == 1:
+            first_snapshot_taken.set()
+            release.wait(5)
+        original(job_id, snapshot)
+
+    monkeypatch.setattr(store, "save_clips", slow_save)
+    t1 = threading.Thread(target=web_server._persist, args=(job,))
+    t1.start()
+    first_snapshot_taken.wait(5)
+
+    def keep():
+        job.result_clips[0]["review"] = "kept"
+        web_server._persist(job)
+    t2 = threading.Thread(target=keep)
+    t2.start()
+    time.sleep(0.3)
+    release.set()
+    t1.join(5)
+    t2.join(5)
+
+    assert store.load_jobs()[0]["clips"][0]["review"] == "kept"

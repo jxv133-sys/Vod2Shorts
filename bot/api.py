@@ -97,6 +97,10 @@ class ApiClient:
         await self._call("PUT", f"/clips/{clip_id}/discord-message",
                          json={"message_id": str(message_id)})
 
+    async def posted_clips(self) -> list[dict]:
+        """``[{clip_id, job_id, message_id, channel_id, review}]`` for posted clips."""
+        return (await self._call("GET", "/clips", params={"posted": "1"}))[1]["clips"]
+
     async def clip_for_message(self, message_id: str) -> dict | None:
         status, body = await self._call("GET", f"/messages/{message_id}", allow=(404,))
         return None if status == 404 else body

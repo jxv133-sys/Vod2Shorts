@@ -244,7 +244,8 @@ keeps its own options panel.
 
    (`.env` needs Docker Compose 2.24 or newer to be optional; without a
    `.env` the web UI still starts and the bot exits with a message saying
-   which variables are missing.)
+   which variables are missing, then keeps being restarted. To run only the
+   web UI, start just those services: `docker compose up -d app ollama`.)
 
    Without Docker, run both from the repo folder with the same token:
 

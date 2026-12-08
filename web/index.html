@@ -1855,7 +1855,7 @@ function renderClips(clips, jobId) {
           ${c.shorts_download_url ? `<a href="${esc(c.shorts_download_url)}" download="${esc(c.shorts_name || '')}"><button class="btn-sm" style="background:var(--accent);color:#fff">📱 Shorts</button></a>` : ''}
           <button class="btn-sm btn-preview" onclick="togglePreview(${i}, '${esc(c.download_url)}')">▶ Preview</button>
           <button class="btn-sm btn-why" onclick="toggleWhy(${i})">📄 Why chosen</button>
-          <button class="btn-sm" style="background:var(--error);color:#fff" onclick="deleteClip('${jobId}', ${i})" title="Delete this clip">🗑️ Delete</button>
+          <button class="btn-sm" style="background:var(--error);color:#fff" onclick="deleteClip('${jobId}', ${i}, '${esc(c.clip_id || '')}')" title="Delete this clip">🗑️ Delete</button>
         </div>
       </div>
       <div class="clip-preview" id="preview-${i}">
@@ -1911,15 +1911,22 @@ function downloadAll(jobId) {
 /* ================================================================
    Delete a specific clip
    ================================================================ */
-async function deleteClip(jobId, clipIndex) {
+async function deleteClip(jobId, clipIndex, clipId) {
   if (!confirm('Delete this clip? This will permanently remove the clip file and all associated files (subtitles, report, thumbnail).')) return;
   
   try {
-    const res = await fetch(`/api/jobs/${jobId}/clips/${clipIndex}/delete`, { 
+    // The clip id guards against deleting the wrong clip if the list changed
+    const query = clipId ? `?clip_id=${encodeURIComponent(clipId)}` : '';
+    const res = await fetch(`/api/jobs/${jobId}/clips/${clipIndex}/delete${query}`, { 
       method: 'DELETE' 
     });
     const data = await res.json();
     
+    if (res.status === 409) {
+      // The list changed underneath us: show the current one
+      selectJob(jobId);
+      throw new Error(data.error || 'The clip list changed — try again');
+    }
     if (!res.ok) throw new Error(data.error || 'Delete failed');
     
     // Remove the clip card from the UI with animation

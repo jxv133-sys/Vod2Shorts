@@ -348,3 +348,13 @@ def test_cache_listing(client):
     a = next(e for e in body["entries"] if e["title"] == "A")
     assert a == {"title": "A", "url": "https://youtu.be/abc", "size_bytes": 1000,
                  "downloaded_at": 100.0, "expires_at": 100.0 + 10 * 86400}
+
+
+def test_posted_clips_listing(client, server):
+    job = _job(server)
+    job.result_clips[0]["discord_message_id"] = "m-1"
+    job.result_clips[1]["review"] = "kept"
+    _job(server, "gui", source="gui-url")
+    body = client.get("/api/bot/clips?posted=1", headers=AUTH).get_json()
+    assert body["clips"] == [{"clip_id": "job-1-c1", "job_id": "job-1", "message_id": "m-1",
+                              "channel_id": "chan-1", "review": "unreviewed"}]
