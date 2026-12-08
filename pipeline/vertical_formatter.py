@@ -206,6 +206,24 @@ def _build_vertical_filter(
     return filter_complex
 
 
+def _build_no_facecam_filter(src_width: int, src_height: int, layout: CanvasLayout) -> str:
+    """Filter for clips with no facecam: the whole frame, fitted to the canvas
+    width and centred over a blurred, zoomed copy of itself.
+
+    Ends with the ``[with_facecam]`` label so subtitle burning chains onto it
+    exactly as it does for the facecam layout.
+    """
+    w, h = layout.canvas_width, layout.canvas_height
+    logger.info("No facecam: fitting %dx%d frame over blurred background", src_width, src_height)
+    return (
+        f"[0:v]split=2[bg][fg];"
+        f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=20:5[bgblur];"
+        f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+        f"scale=trunc(iw/2)*2:trunc(ih/2)*2[fgfit];"
+        f"[bgblur][fgfit]overlay=(W-w)/2:(H-h)/2[with_facecam]"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Core formatter
 # ---------------------------------------------------------------------------
@@ -223,7 +241,7 @@ class VerticalFormatter:
     def apply_placement_to_clip(
         self,
         clip_path: str,
-        facecam_region: FacecamRegion,
+        facecam_region: FacecamRegion | None,
         canvas_layout: CanvasLayout,
         output_path: str,
         config,
@@ -272,13 +290,17 @@ class VerticalFormatter:
 
         # Scale facecam region if resolutions differ
         effective_region = facecam_region
-        if reference_resolution is not None and reference_resolution != clip_resolution:
+        if (facecam_region is not None and reference_resolution is not None
+                and reference_resolution != clip_resolution):
             effective_region = scale_region_to_resolution(
                 facecam_region, reference_resolution, clip_resolution
             )
 
-        # Build filter chain
-        filter_complex = _build_vertical_filter(src_w, src_h, effective_region, canvas_layout)
+        # Build filter chain (no facecam → full frame over a blurred fill)
+        if effective_region is None:
+            filter_complex = _build_no_facecam_filter(src_w, src_h, canvas_layout)
+        else:
+            filter_complex = _build_vertical_filter(src_w, src_h, effective_region, canvas_layout)
 
         # Ensure output directory exists
         os.makedirs(os.path.dirname(output_path) if os.path.dirname(output_path) else ".", exist_ok=True)

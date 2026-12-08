@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 
@@ -154,6 +155,11 @@ def _word_level_entries(seg, clip_start: float, start_index: int) -> list[SRTEnt
 # Main public function
 # ---------------------------------------------------------------------------
 
+def clean_copy_path(clip_path: str) -> str:
+    """Path of the caption-free copy kept for a clip: ``<base>_clean.mp4``."""
+    return os.path.splitext(clip_path)[0] + "_clean.mp4"
+
+
 def generate_subtitles(
     config: Config,
     clips: list[Clip],
@@ -227,6 +233,8 @@ def generate_subtitles(
                 # No overlapping segments — raw clip is already the final output; nothing to do
             else:
                 burned_path = base + "_subtitled.mp4"
+                if getattr(config, "keep_clean_copy", False):
+                    shutil.copyfile(raw_path, clean_copy_path(raw_path))
                 _burn_subtitles(raw_path, srt_path, burned_path)
                 os.replace(burned_path, raw_path)
                 logger.info("  Clip #%d: %d subtitle entry(ies) burned, output: %s (%.1fs)",

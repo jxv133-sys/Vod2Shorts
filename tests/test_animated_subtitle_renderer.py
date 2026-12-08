@@ -724,3 +724,25 @@ def test_property_13_subtitle_positions_within_canvas_bounds(
     assert 0 <= pos_y <= canvas_height, (
         f"pos_y={pos_y} is outside [0, {canvas_height}]"
     )
+
+
+# ---------------------------------------------------------------------------
+# Regression: \t() animation times are milliseconds in ASS, not centiseconds
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("style", [SubtitleStyle.BUBBLE, SubtitleStyle.POPUP, SubtitleStyle.HIGHLIGHT])
+def test_word_animation_times_are_milliseconds(style):
+    """A word spoken 0.6 s into the line must start animating at 600 ms.
+
+    The renderer used centiseconds (60), so every word appeared and vanished
+    within the first few hundred milliseconds and captions were unreadable.
+    """
+    from pipeline.animated_subtitle_renderer import _build_word_by_word_line
+
+    entry = SRTEntry(index=1, start=0.2, end=2.5, text="hello there",
+                     word_timings=[("hello", 0.2, 0.8), ("there", 0.8, 2.5)])
+    line = _build_word_by_word_line(entry, 540, 1840, style, SimpleNamespace())
+
+    starts = [int(m) for m in re.findall(r"\\t\((\d+),", line)]
+    # Per word: appear tag at its start, disappear tag at its end
+    assert starts == [0, 600, 600, 2300]

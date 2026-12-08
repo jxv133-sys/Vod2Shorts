@@ -156,6 +156,9 @@ class Config:
 
     # Subtitles
     burn_subtitles: bool = True      # Set to False to skip burning captions into clips
+    # Keep a caption-free copy (<clip>_clean.mp4) before burning, so a
+    # vertical version can be made later without doubled captions
+    keep_clean_copy: bool = False
 
     # Enhanced Audio Features (new scoring system)
     # Temporal resolution for audio feature extraction (seconds)

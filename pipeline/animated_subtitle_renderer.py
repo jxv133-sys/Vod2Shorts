@@ -181,15 +181,15 @@ def _build_word_by_word_line(
         # Bubble: Each word appears, scales up when highlighted, then disappears
         for word, word_start, word_end in words_with_timing:
             escaped_word = escape_ass_text(word.upper().strip())
-            # Calculate timing relative to entry start (in centiseconds)
-            start_cs = round((word_start - entry.start) * 100)
-            end_cs = round((word_end - entry.start) * 100)
+            # Timing relative to the line start; ASS \\t() takes milliseconds
+            start_ms = round((word_start - entry.start) * 1000)
+            end_ms = round((word_end - entry.start) * 1000)
             
             # Word starts invisible, appears and scales up when spoken, then disappears
             parts.append(
                 f"{{\\alpha&HFF&"  # Start invisible
-                f"\\t({start_cs},{start_cs + 50},\\1c{highlight_color}\\alpha&H00&\\fscx110\\fscy110)"  # Appear + highlight + scale
-                f"\\t({end_cs},{end_cs + 50},\\alpha&HFF&)}}"  # Disappear
+                f"\\t({start_ms},{start_ms + 50},\\1c{highlight_color}\\alpha&H00&\\fscx110\\fscy110)"  # Appear + highlight + scale
+                f"\\t({end_ms},{end_ms + 50},\\alpha&HFF&)}}"  # Disappear
                 f"{escaped_word} "
             )
     
@@ -197,14 +197,14 @@ def _build_word_by_word_line(
         # Popup: Each word pops in as it's spoken, then disappears
         for word, word_start, word_end in words_with_timing:
             escaped_word = escape_ass_text(word.upper().strip())
-            start_cs = round((word_start - entry.start) * 100)
-            end_cs = round((word_end - entry.start) * 100)
+            start_ms = round((word_start - entry.start) * 1000)
+            end_ms = round((word_end - entry.start) * 1000)
             
             # Word starts invisible, pops in when spoken, then disappears
             parts.append(
                 f"{{\\alpha&HFF&"  # Start invisible
-                f"\\t({start_cs},{start_cs + 80},\\alpha&H00&\\fscx100\\fscy100)"  # Pop in
-                f"\\t({end_cs},{end_cs + 50},\\alpha&HFF&)}}"  # Disappear
+                f"\\t({start_ms},{start_ms + 80},\\alpha&H00&\\fscx100\\fscy100)"  # Pop in
+                f"\\t({end_ms},{end_ms + 50},\\alpha&HFF&)}}"  # Disappear
                 f"{escaped_word} "
             )
     
@@ -212,14 +212,14 @@ def _build_word_by_word_line(
         # Highlight: Each word appears with highlighted background, then disappears
         for word, word_start, word_end in words_with_timing:
             escaped_word = escape_ass_text(word.upper().strip())
-            start_cs = round((word_start - entry.start) * 100)
-            end_cs = round((word_end - entry.start) * 100)
+            start_ms = round((word_start - entry.start) * 1000)
+            end_ms = round((word_end - entry.start) * 1000)
             
             # Word starts invisible, appears with highlight, then disappears
             parts.append(
                 f"{{\\alpha&HFF&"  # Start invisible
-                f"\\t({start_cs},{start_cs + 50},\\1c{highlight_color}\\alpha&H00&\\bord6)"  # Appear + highlight
-                f"\\t({end_cs},{end_cs + 50},\\alpha&HFF&)}}"  # Disappear
+                f"\\t({start_ms},{start_ms + 50},\\1c{highlight_color}\\alpha&H00&\\bord6)"  # Appear + highlight
+                f"\\t({end_ms},{end_ms + 50},\\alpha&HFF&)}}"  # Disappear
                 f"{escaped_word} "
             )
     

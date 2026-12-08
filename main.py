@@ -202,6 +202,8 @@ def build_config(args: argparse.Namespace, work_dir: str) -> Config:
     cfg.language = args.language
     cfg.trim_silence = not args.no_trim_silence
     cfg.shorts_enabled = args.shorts
+    # Vertical versions are made from a caption-free copy of each clip
+    cfg.keep_clean_copy = args.shorts
     cfg.clip_tail_padding = args.clip_tail_padding
 
     # Creator profile handling
