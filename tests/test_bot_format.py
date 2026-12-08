@@ -159,3 +159,11 @@ def test_config_from_env():
     with pytest.raises(ValueError, match="DISCORD_GUILD_ID"):
         BotConfig.from_env({"DISCORD_TOKEN": "t", "DISCORD_GUILD_ID": "abc",
                             "VOD2SHORTS_API_TOKEN": "k"})
+
+
+def test_settings_text_shows_endpoint():
+    text = settings_text({"settings": {"llm_enabled": True}, "descriptions": {},
+                          "endpoints": {"ollama": "http://192.168.1.50:11434"}})
+    assert "Ollama endpoint: http://192.168.1.50:11434" in text
+    unset = settings_text({"settings": {}, "descriptions": {}, "endpoints": {"ollama": ""}})
+    assert "Ollama endpoint: not set (OLLAMA_HOST in .env)" in unset

@@ -358,3 +358,17 @@ def test_posted_clips_listing(client, server):
     body = client.get("/api/bot/clips?posted=1", headers=AUTH).get_json()
     assert body["clips"] == [{"clip_id": "job-1-c1", "job_id": "job-1", "message_id": "m-1",
                               "channel_id": "chan-1", "review": "unreviewed"}]
+
+
+def test_settings_show_the_ollama_endpoint(client, monkeypatch):
+    monkeypatch.setenv("OLLAMA_HOST", "http://192.168.1.50:11434")
+    body = client.get("/api/bot/settings", headers=AUTH).get_json()
+    assert body["endpoints"] == {"ollama": "http://192.168.1.50:11434"}
+
+    monkeypatch.setenv("OLLAMA_HOST", "http://gpu-box:11434/api/generate")
+    body = client.get("/api/bot/settings", headers=AUTH).get_json()
+    assert body["endpoints"] == {"ollama": "http://gpu-box:11434"}
+
+    monkeypatch.delenv("OLLAMA_HOST")
+    body = client.patch("/api/bot/settings", headers=AUTH, json={"top_n": 4}).get_json()
+    assert body["endpoints"] == {"ollama": ""}

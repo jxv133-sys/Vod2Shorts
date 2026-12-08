@@ -123,6 +123,9 @@ def settings_text(body: dict) -> str:
     for key, value in settings.items():
         desc = descriptions.get(key, "")
         lines.append(f"`{key}` = **{_value(value)}**" + (f" — {desc}" if desc else ""))
+    endpoints = body.get("endpoints") or {}
+    if "ollama" in endpoints:
+        lines.append(f"Ollama endpoint: {endpoints['ollama'] or 'not set (OLLAMA_HOST in .env)'}")
     lines.append("Change one with `/settings set`.")
     return "\n".join(lines)
 
