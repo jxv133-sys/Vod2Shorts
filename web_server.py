@@ -2977,5 +2977,12 @@ def main() -> None:
     app.run(host=args.host, port=args.port, threaded=True, debug=False)
 
 
+# Bot API (/api/bot). Built from this module object so it works whether the
+# server runs as __main__ or is imported.
+from bot_api import create_bot_blueprint  # noqa: E402
+
+app.register_blueprint(create_bot_blueprint(sys.modules[__name__]))
+
+
 if __name__ == "__main__":
     main()

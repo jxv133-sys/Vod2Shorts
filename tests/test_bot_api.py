@@ -1,0 +1,350 @@
+"""Tests for the token-protected bot API (/api/bot)."""
+
+from __future__ import annotations
+
+import os
+import time
+from unittest.mock import patch
+
+import pytest
+
+import vod_cache
+import web_server
+from config import Config
+from preview import PreviewTooLarge
+from store import Store
+from vod_cache import VodRejected
+from web_server import Job, JobStatus
+
+TOKEN = "s3cret-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+INFO = {"extractor": "youtube", "id": "abc", "title": "Big Stream"}
+
+
+@pytest.fixture(autouse=True)
+def server(tmp_path, monkeypatch):
+    for name in ("uploads", "output", "data"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(web_server, "UPLOADS_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(web_server, "OUTPUT_DIR", tmp_path / "output")
+    monkeypatch.setattr(web_server, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(web_server, "_store", Store(str(tmp_path / "data" / "v.db")))
+    monkeypatch.setattr(web_server, "_run_pipeline_for_job", lambda job: None)
+    monkeypatch.setattr(web_server, "_queue_vertical", lambda job, clip: None)
+    monkeypatch.setenv("VOD2SHORTS_API_TOKEN", TOKEN)
+    with web_server._jobs_lock:
+        web_server._jobs.clear()
+    yield tmp_path
+    with web_server._jobs_lock:
+        web_server._jobs.clear()
+
+
+@pytest.fixture
+def client():
+    web_server.app.config["TESTING"] = True
+    with web_server.app.test_client() as c:
+        yield c
+
+
+def _job(tmp_path, job_id="job-1", status=JobStatus.DONE, source="discord", n=2,
+         created_at=None, clips_posted=False):
+    out = tmp_path / "output" / job_id
+    out.mkdir(parents=True, exist_ok=True)
+    clips = []
+    for i in range(n):
+        base = str(out / f"clip_{i + 1}")
+        with open(base + ".mp4", "wb") as fh:
+            fh.write(b"x" * 100)
+        report = base + "_why_chosen.txt"
+        with open(report, "w", encoding="utf-8") as fh:
+            fh.write("WHY THIS CLIP WAS CHOSEN\n" + "-" * 60 + "\n\n"
+                     "  Overall Score:  ████ 0.80\n\n"
+                     "  • High audio energy — loud or energetic moment\n"
+                     "  • Engaging speech detected\n")
+        clips.append({
+            "clip_id": f"{job_id}-c{i + 1}", "rank": i + 1, "path": base + ".mp4",
+            "name": f"clip_{i + 1}.mp4", "why_chosen": "", "report_path": report,
+            "start": i * 60.0, "end": i * 60.0 + 30, "duration": "30s", "score": "0.80",
+            "title": f"Moment {i + 1}", "review": "unreviewed", "reviewed_at": 0.0,
+            "discard_after": 0.0, "vertical_status": "none", "vertical_path": None,
+            "discord_message_id": "",
+        })
+    job = Job(job_id=job_id, video_path="", config=Config(work_dir=str(tmp_path), output_dir=str(out)))
+    job.status = status
+    job.source = source
+    job.video_title = "Big Stream"
+    job.clips_posted = clips_posted
+    job.discord_channel_id = "chan-1" if source == "discord" else ""
+    if created_at is not None:
+        job.created_at = created_at
+    job.result_clips = clips if status == JobStatus.DONE else []
+    web_server._register_job(job)
+    return job
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+def test_requires_token(client, monkeypatch):
+    assert client.get("/api/bot/settings").status_code == 401
+    assert client.get("/api/bot/settings",
+                      headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/api/bot/settings", headers=AUTH).status_code == 200
+
+    monkeypatch.delenv("VOD2SHORTS_API_TOKEN")
+    assert client.get("/api/bot/settings", headers=AUTH).status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# Creating jobs
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("message", [
+    "That's a live stream — wait until it's over and send the VOD link",
+    "That's a playlist — send a link to a single video or VOD",
+    "Send a YouTube video or Twitch VOD link (that link is from twitch:clips)",
+])
+def test_create_job_rejects_live_and_playlist(client, message):
+    with patch.object(vod_cache, "probe", side_effect=VodRejected(message)):
+        resp = client.post("/api/bot/jobs", headers=AUTH,
+                           json={"url": "https://twitch.tv/someone", "channel_id": "c1"})
+    assert resp.status_code == 400
+    assert resp.get_json()["error"] == message
+    assert web_server._all_jobs() == []
+
+
+def test_create_job_applies_overrides(client):
+    web_server._store.update_settings({"whisper_model": "small", "download_quality": 480})
+    with patch.object(vod_cache, "probe", return_value=INFO):
+        resp = client.post("/api/bot/jobs", headers=AUTH, json={
+            "url": "https://youtu.be/abc", "channel_id": "c1", "overrides": {"clips": 3}})
+    assert resp.status_code == 201
+    job = web_server._get_job(resp.get_json()["job_id"])
+    assert job.config.top_n_clips == 3
+    assert job.config.whisper_model == "small"
+    assert job.job_config_options["download_quality"] == 480
+    assert job.source == "discord" and job.discord_channel_id == "c1"
+    assert job.source_url == "https://youtu.be/abc"
+
+
+def test_create_job_quality_and_llm_overrides(client):
+    with patch.object(vod_cache, "probe", return_value=INFO), \
+         patch("pipeline.scorer._check_llm_model_available", return_value=True):
+        resp = client.post("/api/bot/jobs", headers=AUTH, json={
+            "url": "https://youtu.be/abc", "channel_id": "c1",
+            "overrides": {"quality": 1080, "llm": True}})
+    assert resp.status_code == 201
+    job = web_server._get_job(resp.get_json()["job_id"])
+    assert job.job_config_options["download_quality"] == 1080
+    assert job.config.llm_enabled is True
+
+
+@pytest.mark.parametrize("overrides", [{"quality": 900}, {"clips": 0}, {"colour": "red"}])
+def test_create_job_rejects_bad_override(client, overrides):
+    with patch.object(vod_cache, "probe", return_value=INFO) as probe:
+        resp = client.post("/api/bot/jobs", headers=AUTH, json={
+            "url": "https://youtu.be/abc", "channel_id": "c1", "overrides": overrides})
+    assert resp.status_code == 400
+    assert resp.get_json()["error"]
+    assert web_server._all_jobs() == []
+
+
+def test_create_job_needs_url(client):
+    resp = client.post("/api/bot/jobs", headers=AUTH, json={"channel_id": "c1"})
+    assert resp.status_code == 400
+
+
+def test_create_job_reports_missing_llm_model(client):
+    with patch.object(vod_cache, "probe", return_value=INFO), \
+         patch("pipeline.scorer._check_llm_model_available", return_value=False):
+        resp = client.post("/api/bot/jobs", headers=AUTH, json={
+            "url": "https://youtu.be/abc", "channel_id": "c1", "overrides": {"llm": True}})
+    assert resp.status_code == 400
+    assert "ollama pull" in resp.get_json()["error"]
+
+
+# ---------------------------------------------------------------------------
+# Job views
+# ---------------------------------------------------------------------------
+
+def test_job_view_lists_clips_with_ids(client, server):
+    _job(server)
+    resp = client.get("/api/bot/jobs/job-1", headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["job_id"] == "job-1" and body["status"] == "done"
+    assert body["video_title"] == "Big Stream"
+    assert body["discord_channel_id"] == "chan-1"
+    assert [c["clip_id"] for c in body["clips"]] == ["job-1-c1", "job-1-c2"]
+    first = body["clips"][0]
+    assert first["rank"] == 1 and first["title"] == "Moment 1"
+    assert first["start"] == 0.0 and first["end"] == 30.0 and first["duration"] == 30.0
+    assert first["score"] == pytest.approx(0.8)
+    assert first["review"] == "unreviewed" and first["vertical_status"] == "none"
+    assert first["reason"] == ("High audio energy — loud or energetic moment · "
+                               "Engaging speech detected")
+    assert len(first["reason"]) <= 200
+    assert first["discord_message_id"] == ""
+
+
+def test_job_view_unknown_job(client):
+    assert client.get("/api/bot/jobs/nope", headers=AUTH).status_code == 404
+
+
+def test_following_lists_unposted_discord_jobs(client, server):
+    _job(server, "posted", clips_posted=True)
+    _job(server, "unposted")
+    _job(server, "gui", source="gui-url")
+    _job(server, "running", status=JobStatus.RUNNING, clips_posted=True)
+    resp = client.get("/api/bot/jobs?following=1", headers=AUTH)
+    assert resp.status_code == 200
+    assert sorted(j["job_id"] for j in resp.get_json()["jobs"]) == ["running", "unposted"]
+
+
+def test_discord_ids_and_posted_flag_persist(client, server):
+    _job(server)
+    resp = client.put("/api/bot/jobs/job-1/discord", headers=AUTH,
+                      json={"channel_id": "chan-9", "status_message_id": "msg-7"})
+    assert resp.status_code == 200
+    assert client.post("/api/bot/jobs/job-1/posted", headers=AUTH).status_code == 200
+
+    rec = web_server._store.load_jobs()[0]
+    assert rec["discord_channel_id"] == "chan-9"
+    assert rec["discord_status_message_id"] == "msg-7"
+    assert rec["clips_posted"] is True
+
+
+def test_cancel(client, server):
+    job = _job(server, status=JobStatus.RUNNING)
+    assert client.post("/api/bot/jobs/job-1/cancel", headers=AUTH).status_code == 200
+    assert job.cancel_event.is_set()
+    job.status = JobStatus.DONE
+    assert client.post("/api/bot/jobs/job-1/cancel", headers=AUTH).status_code == 400
+    assert client.post("/api/bot/jobs/nope/cancel", headers=AUTH).status_code == 404
+
+
+def test_queue_positions(client, server):
+    now = time.time()
+    _job(server, "run", status=JobStatus.RUNNING, created_at=now - 30)
+    _job(server, "second", status=JobStatus.QUEUED, created_at=now - 10)
+    _job(server, "first", status=JobStatus.QUEUED, created_at=now - 20)
+    _job(server, "old", status=JobStatus.DONE, created_at=now - 40)
+
+    body = client.get("/api/bot/queue", headers=AUTH).get_json()
+    assert [j["job_id"] for j in body["running"]] == ["run"]
+    assert [(j["job_id"], j["queue_position"]) for j in body["queued"]] == [
+        ("first", 1), ("second", 2)]
+    assert client.get("/api/bot/jobs/second", headers=AUTH).get_json()["queue_position"] == 2
+    assert client.get("/api/bot/jobs/run", headers=AUTH).get_json()["queue_position"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Clips: previews, reviews, message lookup
+# ---------------------------------------------------------------------------
+
+def test_preview_served(client, server):
+    _job(server)
+
+    def fake(clip_path, max_bytes, out_path):
+        with open(out_path, "wb") as fh:
+            fh.write(b"preview")
+        return out_path
+
+    with patch("bot_api.make_preview", side_effect=fake) as mp:
+        resp = client.get("/api/bot/clips/job-1-c1/preview?max_bytes=8000000", headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.data == b"preview"
+    assert resp.mimetype == "video/mp4"
+    args = mp.call_args.args
+    assert args[1] == 8_000_000
+    assert args[2].endswith("clip_1_preview.mp4")
+
+
+def test_preview_413_when_too_large(client, server):
+    _job(server)
+    with patch("bot_api.make_preview", side_effect=PreviewTooLarge("too long")):
+        resp = client.get("/api/bot/clips/job-1-c1/preview?max_bytes=8000000", headers=AUTH)
+    assert resp.status_code == 413
+    assert resp.get_json()["error"]
+
+
+@pytest.mark.parametrize("query", ["", "?max_bytes=500000", "?max_bytes=abc"])
+def test_preview_bad_limit(client, server, query):
+    _job(server)
+    resp = client.get(f"/api/bot/clips/job-1-c1/preview{query}", headers=AUTH)
+    assert resp.status_code == 400
+
+
+def test_preview_unknown_or_missing_clip(client, server):
+    job = _job(server)
+    assert client.get("/api/bot/clips/nope/preview?max_bytes=8000000",
+                      headers=AUTH).status_code == 404
+    os.remove(job.result_clips[0]["path"])
+    assert client.get("/api/bot/clips/job-1-c1/preview?max_bytes=8000000",
+                      headers=AUTH).status_code == 404
+
+
+def test_review_and_message_lookup(client, server):
+    _job(server)
+    resp = client.put("/api/bot/clips/job-1-c2/discord-message", headers=AUTH,
+                      json={"message_id": "m-55"})
+    assert resp.status_code == 200
+
+    found = client.get("/api/bot/messages/m-55", headers=AUTH).get_json()
+    assert found == {"job_id": "job-1", "clip_id": "job-1-c2", "review": "unreviewed"}
+
+    resp = client.post("/api/bot/clips/job-1-c2/review", headers=AUTH, json={"review": "kept"})
+    assert resp.status_code == 200
+    assert resp.get_json()["review"] == "kept"
+    assert client.get("/api/bot/messages/m-55", headers=AUTH).get_json()["review"] == "kept"
+    # Saved, so it survives a restart
+    saved = web_server._store.load_jobs()[0]["clips"]
+    assert {c["clip_id"]: c["discord_message_id"] for c in saved}["job-1-c2"] == "m-55"
+
+
+def test_review_errors(client, server):
+    _job(server)
+    assert client.get("/api/bot/messages/unknown", headers=AUTH).status_code == 404
+    assert client.post("/api/bot/clips/job-1-c1/review", headers=AUTH,
+                       json={"review": "maybe"}).status_code == 400
+    assert client.post("/api/bot/clips/nope/review", headers=AUTH,
+                       json={"review": "kept"}).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Settings and cache
+# ---------------------------------------------------------------------------
+
+def test_settings_patch_validation(client):
+    body = client.get("/api/bot/settings", headers=AUTH).get_json()
+    assert body["settings"]["top_n"] == 5
+    assert "top_n" in body["descriptions"]
+
+    resp = client.patch("/api/bot/settings", headers=AUTH, json={"top_n": "8", "cache_days": 3})
+    assert resp.status_code == 200
+    assert resp.get_json()["settings"]["top_n"] == 8
+
+    resp = client.patch("/api/bot/settings", headers=AUTH, json={"top_n": 2, "cache_days": 99})
+    assert resp.status_code == 400
+    assert "cache_days" in resp.get_json()["error"]
+    # All or nothing: top_n wasn't changed by the rejected request
+    assert web_server._store.get_settings()["top_n"] == 8
+
+    resp = client.patch("/api/bot/settings", headers=AUTH, json={"nonsense": 1})
+    assert resp.status_code == 400
+
+
+def test_cache_listing(client):
+    web_server._store.update_settings({"cache_days": 10})
+    web_server._store.cache_put({"key": "youtube_abc", "url": "https://youtu.be/abc",
+                                 "path": "/x/a.mp4", "title": "A", "height": 720,
+                                 "size_bytes": 1000, "downloaded_at": 100.0})
+    web_server._store.cache_put({"key": "twitchvod_v1", "url": "https://twitch.tv/videos/1",
+                                 "path": "/x/b.mp4", "title": "B", "height": 720,
+                                 "size_bytes": 500, "downloaded_at": 200.0})
+    body = client.get("/api/bot/cache", headers=AUTH).get_json()
+    assert body["total_bytes"] == 1500
+    a = next(e for e in body["entries"] if e["title"] == "A")
+    assert a == {"title": "A", "url": "https://youtu.be/abc", "size_bytes": 1000,
+                 "downloaded_at": 100.0, "expires_at": 100.0 + 10 * 86400}
