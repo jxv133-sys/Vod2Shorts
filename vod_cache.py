@@ -1,0 +1,200 @@
+"""Downloading VODs for Discord jobs, with a cache that keeps them for a while.
+
+- ``probe`` checks a link before anything is queued: only YouTube videos and
+  Twitch VODs; no live streams, playlists or clips.
+- ``fetch_vod`` downloads into ``<cache_dir>/<key>.<ext>`` (or reuses a
+  cached copy that's good enough), reporting progress and honouring
+  cancellation. A per-VOD lock stops two jobs downloading the same VOD at
+  once, and downloads land in a temp folder first so the cache never holds a
+  half-written file.
+- ``expired_entries`` picks which cached files the daily cleanup deletes.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+import uuid
+from typing import Callable
+
+from pipeline.exceptions import PipelineError
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_EXTRACTORS = {"youtube", "twitch:vod"}
+
+
+class VodRejected(PipelineError):
+    """The link can't be used for a Discord job (the message says why)."""
+
+
+class DownloadCancelled(PipelineError):
+    """The job was cancelled while its video was downloading."""
+
+
+def _ydl(opts: dict):
+    """Create a yt-dlp downloader (a seam for tests)."""
+    import yt_dlp
+    return yt_dlp.YoutubeDL(opts)
+
+
+def format_selector(max_height: int) -> str:
+    return (
+        f"bestvideo[height<={max_height}][ext=mp4]+bestaudio[ext=m4a]"
+        f"/bestvideo[height<={max_height}]+bestaudio"
+        f"/best[height<={max_height}]"
+        f"/best"
+    )
+
+
+def make_progress_hook(
+    progress_callback: Callable[[int], None] | None,
+    cancel_event: threading.Event | None,
+) -> Callable[[dict], None]:
+    """A yt-dlp progress hook that reports 0–100 and stops on cancel."""
+
+    def hook(d: dict) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Cancelled by user")
+        if progress_callback is None or d.get("status") != "downloading":
+            return
+        total = d.get("total_bytes") or d.get("total_bytes_estimate")
+        done = d.get("downloaded_bytes")
+        if total and done is not None:
+            progress_callback(max(0, min(99, int(done * 100 / total))))
+
+    return hook
+
+
+def probe(url: str, cookies_file: str | None = None) -> dict:
+    """Read a link's metadata without downloading, and check it's a VOD we take.
+
+    Raises:
+        VodRejected: with a message suitable for showing to the Discord user.
+    """
+    opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
+            "skip_download": True}
+    if cookies_file:
+        opts["cookiefile"] = cookies_file
+    try:
+        with _ydl(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:  # noqa: BLE001 — yt-dlp raises many types
+        raise VodRejected(f"Couldn't read that link: {exc}") from exc
+
+    if not info:
+        raise VodRejected("Couldn't read that link")
+    if info.get("_type") == "playlist":
+        raise VodRejected("That's a playlist — send a link to a single video or VOD")
+    if info.get("is_live"):
+        raise VodRejected("That's a live stream — wait until it's over and send the VOD link")
+    if info.get("extractor") not in ALLOWED_EXTRACTORS:
+        raise VodRejected("Send a YouTube video or Twitch VOD link "
+                          f"(that link is from {info.get('extractor') or 'an unknown site'})")
+    return info
+
+
+def cache_key(info: dict) -> str:
+    """A filesystem-safe key for one VOD, the same for every URL form of it."""
+    site = re.sub(r"[^a-z0-9]", "", str(info.get("extractor_key", "")).lower())
+    vid = re.sub(r"[^A-Za-z0-9_-]", "", str(info.get("id", "")))
+    return f"{site}_{vid}"
+
+
+_key_locks: dict[str, threading.Lock] = {}
+_key_locks_guard = threading.Lock()
+
+
+def _lock_for(key: str) -> threading.Lock:
+    with _key_locks_guard:
+        return _key_locks.setdefault(key, threading.Lock())
+
+
+def fetch_vod(
+    url: str,
+    cache_dir: str,
+    store,
+    max_height: int,
+    progress_callback: Callable[[int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    cookies_file: str | None = None,
+) -> tuple[str, str]:
+    """Return ``(path, title)`` of the VOD, downloading it unless cached.
+
+    A cached copy is reused when its file exists and it was downloaded at
+    ``max_height`` or above. ``height`` in the cache record is the quality cap
+    the file was downloaded with (not the video's real height), so a source
+    that only exists at 720p isn't downloaded again for every 1080p request.
+    """
+    info = probe(url, cookies_file)
+    key = cache_key(info)
+    title = str(info.get("title") or key)
+    os.makedirs(cache_dir, exist_ok=True)
+
+    with _lock_for(key):
+        rec = store.cache_get(key)
+        if rec and os.path.isfile(rec["path"]) and int(rec.get("height") or 0) >= max_height:
+            logger.info("[VodCache] Using cached %s", rec["path"])
+            if progress_callback:
+                progress_callback(100)
+            return rec["path"], rec.get("title") or title
+
+        tmp_dir = os.path.join(cache_dir, f"{key}.part-{uuid.uuid4().hex[:8]}")
+        os.makedirs(tmp_dir)
+        try:
+            opts = {
+                "format": format_selector(max_height),
+                "outtmpl": os.path.join(tmp_dir, "%(id)s.%(ext)s"),
+                "merge_output_format": "mp4",
+                "noplaylist": True,
+                "quiet": True,
+                "no_warnings": True,
+                "progress_hooks": [make_progress_hook(progress_callback, cancel_event)],
+            }
+            if cookies_file:
+                opts["cookiefile"] = cookies_file
+            try:
+                with _ydl(opts) as ydl:
+                    ydl.extract_info(url, download=True)
+            except DownloadCancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelled("Cancelled by user") from exc
+                raise PipelineError(f"Download failed: {exc}") from exc
+
+            files = [f for f in os.listdir(tmp_dir)
+                     if not f.endswith((".part", ".ytdl")) and os.path.isfile(os.path.join(tmp_dir, f))]
+            if not files:
+                raise PipelineError("Download finished but no video file was written")
+            # Merged output is the largest file if yt-dlp left pieces behind
+            downloaded = max(files, key=lambda f: os.path.getsize(os.path.join(tmp_dir, f)))
+            ext = os.path.splitext(downloaded)[1] or ".mp4"
+            final_path = os.path.join(cache_dir, key + ext)
+            os.replace(os.path.join(tmp_dir, downloaded), final_path)
+            if rec and rec.get("path") != final_path and os.path.isfile(rec["path"]):
+                os.remove(rec["path"])  # replaced by a higher-quality copy
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        store.cache_put({
+            "key": key, "url": url, "path": final_path, "title": title,
+            "height": max_height, "size_bytes": os.path.getsize(final_path),
+            "downloaded_at": time.time(),
+        })
+        if progress_callback:
+            progress_callback(100)
+        logger.info("[VodCache] Downloaded %s → %s", url, final_path)
+        return final_path, title
+
+
+def expired_entries(entries: list[dict], now: float, cache_days: int,
+                    in_use: set[str]) -> list[dict]:
+    """Cache entries at least ``cache_days`` old whose file no job is using."""
+    limit = cache_days * 86400
+    return [e for e in entries
+            if float(e.get("downloaded_at") or 0) + limit <= now and e.get("path") not in in_use]
