@@ -130,7 +130,7 @@ def settings_text(body: dict) -> str:
     return "\n".join(lines)
 
 
-def _size(n: int) -> str:
+def fmt_size(n: int) -> str:
     for unit, scale in (("GB", 1024 ** 3), ("MB", 1024 ** 2)):
         if n >= scale:
             return f"{n / scale:.1f} {unit}"
@@ -142,10 +142,10 @@ def cache_text(cache: dict, now: float | None = None) -> str:
     entries = cache.get("entries") or []
     if not entries:
         return "🗄 Nothing cached."
-    lines = [f"🗄 **Cached VODs** — {_size(int(cache.get('total_bytes') or 0))} total"]
+    lines = [f"🗄 **Cached VODs** — {fmt_size(int(cache.get('total_bytes') or 0))} total"]
     for e in entries:
         days = max(0, int((float(e.get("expires_at") or 0) - now) // 86400))
-        lines.append(f"• {e.get('title') or e.get('url')} — {_size(int(e.get('size_bytes') or 0))}, "
+        lines.append(f"• {e.get('title') or e.get('url')} — {fmt_size(int(e.get('size_bytes') or 0))}, "
                      f"{days} day{'s' if days != 1 else ''} left")
     return "\n".join(lines)
 

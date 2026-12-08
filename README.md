@@ -207,6 +207,7 @@ playlists and Twitch clips are refused with a reason.
 | Command | What it does |
 |---------|--------------|
 | `/clip link: [clips] [quality] [llm]` | Start a job; the options override the settings for this run |
+| `/clip cached: [clips] [quality] [llm]` | Start a job from a VOD that's already downloaded (pick it from the list), with no download |
 | `/jobs` | Running and queued jobs |
 | `/cancel job:` | Cancel a job (autocompletes) |
 | `/settings show` | Every setting and what it does |

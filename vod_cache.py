@@ -194,6 +194,43 @@ def fetch_vod(
         return final_path, title
 
 
+VIDEO_EXTENSIONS = (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".flv", ".ts")
+
+
+def list_cached(cache_dir: str, store) -> list[dict]:
+    """Downloaded VODs that can be used right now, oldest first.
+
+    Index entries whose file is gone are left out. Video files in the cache
+    folder that the index doesn't know about are included too (key = file
+    name), so a VOD is never invisible because of a missing index row.
+    """
+    entries = []
+    seen_paths = set()
+    for rec in store.cache_list():
+        path = rec.get("path") or ""
+        if not os.path.isfile(path):
+            continue
+        seen_paths.add(os.path.abspath(path))
+        entries.append({
+            "key": rec.get("key", ""), "title": rec.get("title") or rec.get("key", ""),
+            "url": rec.get("url", ""), "path": path,
+            "size_bytes": os.path.getsize(path),
+            "downloaded_at": float(rec.get("downloaded_at") or 0),
+        })
+    if os.path.isdir(cache_dir):
+        for name in os.listdir(cache_dir):
+            path = os.path.join(cache_dir, name)
+            if (not os.path.isfile(path) or not name.lower().endswith(VIDEO_EXTENSIONS)
+                    or os.path.abspath(path) in seen_paths):
+                continue
+            stem = os.path.splitext(name)[0]
+            entries.append({"key": stem, "title": stem, "url": "", "path": path,
+                            "size_bytes": os.path.getsize(path),
+                            "downloaded_at": os.path.getmtime(path)})
+    entries.sort(key=lambda e: e["downloaded_at"])
+    return entries
+
+
 def sweep_partial_downloads(cache_dir: str) -> int:
     """Delete ``<key>.part-*`` folders left by downloads a restart interrupted.
 

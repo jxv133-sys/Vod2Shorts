@@ -1,5 +1,13 @@
 # Changelog
 
+## Pick a downloaded VOD - December 2026
+
+### Added
+- `/clip cached:` starts a job from a VOD that's already on the server,
+  picked from an autocomplete list, without probing or downloading the
+  link again. `/cache` and the list also show video files in
+  `data/vod_cache/` that the cache index doesn't know about.
+
 ## Remote Ollama, public bot replies - December 2026
 
 ### Removed

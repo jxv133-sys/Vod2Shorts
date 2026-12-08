@@ -152,7 +152,18 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
     def create_job():
         body = _body()
         url = str(body.get("url") or "").strip()
-        if not url.startswith(("http://", "https://")):
+        cached_key = str(body.get("cached") or "").strip()
+        if url and cached_key:
+            return _error("Use either a link or a cached VOD, not both", 400)
+        if not url and not cached_key:
+            return _error("Send a link, or pick an already-downloaded VOD with cached", 400)
+        cached = None
+        if cached_key:
+            cached = next((e for e in _cached_vods() if e["key"] == cached_key), None)
+            if cached is None:
+                return _error("That VOD isn't downloaded any more — pick another or send the link",
+                              400)
+        elif not url.startswith(("http://", "https://")):
             return _error("Send a link starting with http:// or https://", 400)
         channel_id = str(body.get("channel_id") or "")
         overrides = body.get("overrides") or {}
@@ -172,8 +183,13 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
                 return _error(str(exc), 400)
 
         try:
-            vod_cache.probe(url, os.environ.get("YTDLP_COOKIES_FILE") or None)
-            job = server._create_url_job(url, "discord", options, channel_id)
+            if cached is not None:
+                job = server._create_url_job(cached["url"], "discord", options, channel_id,
+                                             video_path=cached["path"],
+                                             video_title=cached["title"])
+            else:
+                vod_cache.probe(url, os.environ.get("YTDLP_COOKIES_FILE") or None)
+                job = server._create_url_job(url, "discord", options, channel_id)
         except PipelineError as exc:
             return _error(str(exc), 400)
         return jsonify({"job_id": job.job_id}), 201
@@ -317,6 +333,11 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
             host = host[: -len("/api/generate")]
         return host
 
+    def _cached_vods() -> list[dict]:
+        if server._store is None:
+            return []
+        return vod_cache.list_cached(str(server.DATA_DIR / "vod_cache"), server._store)
+
     def _settings_view(settings: dict) -> dict:
         return {"settings": settings, "descriptions": SETTING_DESCRIPTIONS,
                 "choices": SETTING_CHOICES, "endpoints": {"ollama": _ollama_endpoint()}}
@@ -340,16 +361,12 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
 
     @bp.get("/cache")
     def cache():
-        entries = server._store.cache_list() if server._store is not None else []
         days = int(server._current_settings().get("cache_days", 10))
         out = [{
-            "title": e.get("title") or e.get("key", ""),
-            "url": e.get("url", ""),
-            "size_bytes": int(e.get("size_bytes") or 0),
-            "downloaded_at": _float(e.get("downloaded_at")),
-            "expires_at": _float(e.get("downloaded_at")) + days * 86400,
-        } for e in entries]
-        out.sort(key=lambda e: e["downloaded_at"])
+            "key": e["key"], "title": e["title"], "url": e["url"],
+            "size_bytes": e["size_bytes"], "downloaded_at": e["downloaded_at"],
+            "expires_at": e["downloaded_at"] + days * 86400,
+        } for e in _cached_vods()]
         return jsonify({"entries": out, "total_bytes": sum(e["size_bytes"] for e in out)})
 
     return bp

@@ -208,6 +208,7 @@ Needs the web server running with the same `VOD2SHORTS_API_TOKEN`.
 | Command | What it does |
 |---------|--------------|
 | `/clip link: [clips 1–20] [quality 360/480/720/1080] [llm]` | Start a job from a YouTube video or Twitch VOD |
+| `/clip cached:` | Start a job from an already-downloaded VOD (autocompletes) instead of a link |
 | `/jobs` | Running and queued jobs |
 | `/cancel job:` | Cancel a running or queued job |
 | `/settings show` | Show the settings |
