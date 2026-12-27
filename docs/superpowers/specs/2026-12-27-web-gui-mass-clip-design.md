@@ -22,12 +22,11 @@ settings mixed together.
 ## Not in this part
 
 - Uploading to YouTube (dropped by the user).
-- Part 2, better clip picking: 15–45 s clips that open on a strong line, an
-  LLM check on the opening and on standing alone, 3–5 specific hashtags.
-- Part 3, GPU transcription through a Whisper server at `WHISPER_URL`.
+- Better clip picking, intros and effects: built first, see
+  `2026-12-27-better-clips-design.md`.
+- GPU transcription through a Whisper server at `WHISPER_URL`: built last,
+  with its own short design.
 - Logins for the web GUI. It stays a private-network tool, as today.
-
-Parts 2 and 3 each get their own short design.
 
 ## What would make this a failure
 
@@ -73,7 +72,7 @@ Parts 2 and 3 each get their own short design.
 
 ## Ready folders
 
-A kept clip is ready once its vertical version is done.
+A clip is ready as soon as it is kept; its Short was made before review.
 
 ```
 Insane 1v4 clutch/
@@ -96,8 +95,8 @@ He was one second from losing the round.
 - Download one folder, a selection, or all, as a zip built at that moment,
   so it always has the latest text. No second copy sits on disk.
 - Folder names are cleaned for Windows; duplicates get " (2)".
-- If the vertical version failed, the clip shows the error and a Retry
-  button. If `vertical_on_keep` is off, the folder holds the original clip.
+- If making the Short failed, the clip shows the error and a Retry button.
+  Clips kept before this change get their existing vertical version.
 - "Mark uploaded" moves a clip to an Uploaded list, so "Download all" gives
   only new ones. Kept clips are still never deleted automatically.
 
