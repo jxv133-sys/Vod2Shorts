@@ -53,6 +53,8 @@ Seconds of video kept after the last word of a clip.
 
 ### Transcription
 
+Set `WHISPER_URL` to transcribe on a GPU machine (see the README).
+
 **`--whisper-model tiny|base|small|medium|large`** *(default: `base`)*
 Whisper model size. Larger models are more accurate but slower to run.
 

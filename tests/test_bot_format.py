@@ -167,3 +167,9 @@ def test_settings_text_shows_endpoint():
     assert "Ollama endpoint: http://192.168.1.50:11434" in text
     unset = settings_text({"settings": {}, "descriptions": {}, "endpoints": {"ollama": ""}})
     assert "Ollama endpoint: not set (OLLAMA_HOST in .env)" in unset
+
+
+def test_settings_show_where_transcription_runs():
+    on = settings_text({"settings": {}, "endpoints": {"whisper": "http://gpu:8000"}})
+    assert "Transcription: http://gpu:8000" in on
+    assert "WHISPER_URL" in settings_text({"settings": {}, "endpoints": {"whisper": ""}})

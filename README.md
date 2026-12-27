@@ -364,6 +364,32 @@ model gives clearly better picks. Use the largest one your GPU runs well (a
 
 ---
 
+## GPU transcription
+
+Transcribing on the app's CPU is slow. If you have a machine with an NVIDIA
+GPU, run a Whisper server there. [Speaches](https://github.com/speaches-ai/speaches)
+works out of the box:
+
+```bash
+docker run -d --name speaches --restart unless-stopped --gpus=all -p 8000:8000 \
+  -v hf-hub-cache:/home/ubuntu/.cache/huggingface/hub \
+  ghcr.io/speaches-ai/speaches:latest-cuda
+```
+
+Then set `WHISPER_URL=http://YOUR_GPU_MACHINE:8000` in `.env` and run
+`docker compose up -d`.
+
+- `whisper_model` still picks the size, so try `large`: it gives the best
+  captions. The server downloads a model the first time it's used.
+- The GPU has to fit Whisper next to your LLM. Both unload when they're idle
+  for a few minutes, but if Whisper runs out of memory, pick a smaller size.
+- If the server is off, jobs fail and say so; they never switch to the CPU.
+- Other servers with the OpenAI-style API work if they return word timestamps.
+  Set `WHISPER_SERVER_MODEL` to their model name.
+- `/settings show` and the Settings page show which one is in use.
+
+---
+
 ## Accessing from another machine
 
 The web server binds to `0.0.0.0:6800` by default, so it's reachable from any device on the same network:

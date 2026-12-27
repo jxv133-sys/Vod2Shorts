@@ -57,6 +57,7 @@ from pipeline.report_generator import generate_report
 from pipeline.scorer import score_segments
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
+from pipeline import whisper_server
 from pipeline.models import Clip, FacecamRegion, Transcript
 from pipeline.clip_picker import Loudness, pick_clips, transcript_words
 from pipeline.edit_plan import EditPlan, build_plan
@@ -1013,6 +1014,10 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
                 f"LLM model '{cfg.llm_model}' isn't available at {cfg.llm_endpoint} "
                 f"(set OLLAMA_HOST). On the Ollama server run: ollama pull {cfg.llm_model}")
 
+    if cfg.whisper_url and not whisper_server.reachable(cfg.whisper_url):
+        shutil.rmtree(cfg.work_dir, ignore_errors=True)
+        raise PipelineError(whisper_server.unreachable_message(cfg.whisper_url))
+
     job = Job(job_id=job_id, video_path="", config=cfg)
     job.source = source
     job.source_url = url
@@ -1086,6 +1091,8 @@ def _execute_pipeline(job: Job) -> None:
         
         # Define progress callback for transcription
         def transcription_progress(percentage: int) -> None:
+            if job.cancel_event.is_set():
+                raise _CancelledError()
             job.add_progress(2, total_stages, "Transcription", percentage)
         
         transcript = transcribe(job.config, wav_path, progress_callback=transcription_progress)

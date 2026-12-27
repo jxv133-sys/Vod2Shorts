@@ -149,6 +149,8 @@ def settings_text(body: dict) -> str:
     endpoints = body.get("endpoints") or {}
     if "ollama" in endpoints:
         lines.append(f"Ollama endpoint: {endpoints['ollama'] or 'not set (OLLAMA_HOST in .env)'}")
+    if "whisper" in endpoints:
+        lines.append("Transcription: " + (endpoints["whisper"] or "on the app's own CPU (WHISPER_URL in .env)"))
     lines.append("Change one with `/settings set`.")
     return "\n".join(lines)
 

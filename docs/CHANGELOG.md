@@ -16,6 +16,10 @@
 - **Editing clip text** in the web page or with `/edit` and `/tags` in
   Discord; each side shows the other's changes.
 - **Facecam box:** mark the camera by hand and make the Short again.
+- **GPU transcription:** set `WHISPER_URL` to a Whisper server on another
+  machine. `/settings show` and the Settings page show it.
+- Docker keeps Whisper models and transcripts in `data/cache/`, so a rebuild
+  doesn't lose them.
 
 ### Changed
 - The web page is rebuilt as New batch, Review, Ready and Settings. It shares

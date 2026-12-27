@@ -255,3 +255,19 @@ class TestJobSlots:
 
 # Captured at import, before the autouse fixture swaps it out.
 _REAL_RUNNER = web_server._run_pipeline_for_job
+
+
+def test_a_cancel_takes_effect_during_transcription(tmp_path, monkeypatch):
+    job = web_server.Job(job_id="mid", video_path=str(tmp_path / "v.mp4"),
+                         config=Config(work_dir=str(tmp_path), output_dir=str(tmp_path / "out")))
+    monkeypatch.setattr(web_server, "extract_audio", lambda config, path: "audio.wav")
+    finished = []
+
+    def transcribe(config, wav, progress_callback):
+        job.cancel_event.set()
+        progress_callback(30)
+        finished.append(True)
+    monkeypatch.setattr(web_server, "transcribe", transcribe)
+    web_server._execute_pipeline(job)
+    assert job.status == web_server.JobStatus.CANCELLED
+    assert not finished

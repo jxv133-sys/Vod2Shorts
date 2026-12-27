@@ -10,9 +10,14 @@ services:
       - ./output:/app/output
       # Job history, settings and the VOD cache
       - ./data:/app/data
+      # Whisper models and transcripts, so a rebuild doesn't fetch them again
+      - ./data/cache:/root/.cache
     environment:
       # Ollama runs elsewhere; set its address in .env (only needed for LLM scoring)
       - OLLAMA_HOST=${OLLAMA_HOST:-}
+      # Optional Whisper server on a GPU machine; set it in .env
+      - WHISPER_URL=${WHISPER_URL:-}
+      - WHISPER_SERVER_MODEL=${WHISPER_SERVER_MODEL:-}
       # Turns on the Discord bot API (/api/bot); set it in .env
       - VOD2SHORTS_API_TOKEN=${VOD2SHORTS_API_TOKEN:-}
       # Optional cookies.txt for yt-dlp, as a path inside the container

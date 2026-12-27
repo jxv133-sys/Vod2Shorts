@@ -52,7 +52,9 @@ export async function open(root) {
       h('p', { class: 'dim' }, 'Used by new batches here and by the Discord bot.'),
       h('div', { class: 'fields' }, inputs),
       h('p', {}, 'Ollama address: ', h('code', {}, endpoints.ollama || 'not set'), ' ',
-        h('span', { class: 'dim' }, 'Change it with OLLAMA_HOST in the server’s .env file.'))),
+        h('span', { class: 'dim' }, 'Change it with OLLAMA_HOST in the server’s .env file.')),
+      h('p', {}, 'Transcription: ', endpoints.whisper ? h('code', {}, endpoints.whisper) : 'on the server’s own CPU', ' ',
+        h('span', { class: 'dim' }, 'Use a GPU machine by setting WHISPER_URL in .env.'))),
     advanced());
 
   api.models().then(({ models: found, error }) => {

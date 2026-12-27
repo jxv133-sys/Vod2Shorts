@@ -408,18 +408,35 @@ def test_posted_clips_listing(client, server):
                               "channel_id": "chan-1", "review": "unreviewed"}]
 
 
+def test_settings_show_the_whisper_server(client, monkeypatch):
+    monkeypatch.setenv("WHISPER_URL", "http://gpu-box:8000/")
+    assert client.get("/api/bot/settings", headers=AUTH).get_json()["endpoints"]["whisper"] == "http://gpu-box:8000"
+    monkeypatch.delenv("WHISPER_URL")
+    assert client.get("/api/bot/settings", headers=AUTH).get_json()["endpoints"]["whisper"] == ""
+
+
+def test_a_job_is_refused_when_the_whisper_server_is_off(client, server, monkeypatch):
+    monkeypatch.setenv("WHISPER_URL", "http://127.0.0.1:9")
+    with patch.object(vod_cache, "probe", return_value=INFO):
+        resp = client.post("/api/bot/jobs", headers=AUTH,
+                           json={"channel_id": "c1", "url": "https://youtu.be/dQw4w9WgXcQ"})
+    assert resp.status_code == 400
+    assert "http://127.0.0.1:9" in resp.get_json()["error"]
+    assert web_server._all_jobs() == []
+
+
 def test_settings_show_the_ollama_endpoint(client, monkeypatch):
     monkeypatch.setenv("OLLAMA_HOST", "http://192.168.1.50:11434")
     body = client.get("/api/bot/settings", headers=AUTH).get_json()
-    assert body["endpoints"] == {"ollama": "http://192.168.1.50:11434"}
+    assert body["endpoints"]["ollama"] == "http://192.168.1.50:11434"
 
     monkeypatch.setenv("OLLAMA_HOST", "http://gpu-box:11434/api/generate")
     body = client.get("/api/bot/settings", headers=AUTH).get_json()
-    assert body["endpoints"] == {"ollama": "http://gpu-box:11434"}
+    assert body["endpoints"]["ollama"] == "http://gpu-box:11434"
 
     monkeypatch.delenv("OLLAMA_HOST")
     body = client.patch("/api/bot/settings", headers=AUTH, json={"top_n": 4}).get_json()
-    assert body["endpoints"] == {"ollama": ""}
+    assert body["endpoints"]["ollama"] == ""
 
 
 # ---------------------------------------------------------------------------

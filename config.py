@@ -12,6 +12,13 @@ def _default_llm_endpoint() -> str:
     return "http://localhost:11434/api/generate"
 
 
+
+def default_whisper_url() -> str:
+    """WHISPER_URL without a trailing /v1, or "" to transcribe on this machine."""
+    url = os.getenv("WHISPER_URL", "").strip().rstrip("/").removesuffix("/v1").rstrip("/")
+    return url if not url or "://" in url else f"http://{url}"
+
+
 @dataclass
 class Config:
     # Paths
@@ -20,6 +27,7 @@ class Config:
 
     # Whisper
     whisper_model: str = "base"      # Whisper model size: tiny/base/small/medium/large
+    whisper_url: str = field(default_factory=default_whisper_url)  # Whisper server on another machine; "" = local
     language: str = "auto"           # Transcription language: "auto" for detection, or e.g. "en", "es"
 
     # Scoring weights (must sum to 1.0 when LLM is enabled)

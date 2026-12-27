@@ -15,6 +15,7 @@ from types import ModuleType
 from flask import Blueprint, jsonify, request, send_file
 
 import vod_cache
+from config import default_whisper_url
 from clip_text import text_fields
 from pipeline.exceptions import PipelineError
 from preview import PreviewTooLarge, make_preview
@@ -90,7 +91,8 @@ def add_settings_routes(bp: Blueprint, server: ModuleType) -> None:
 
     def _settings_view(settings: dict) -> dict:
         return {"settings": settings, "descriptions": SETTING_DESCRIPTIONS,
-                "choices": SETTING_CHOICES, "endpoints": {"ollama": _ollama_endpoint()}}
+                "choices": SETTING_CHOICES, "endpoints": {"ollama": _ollama_endpoint(),
+                                                         "whisper": default_whisper_url()}}
 
     @bp.get("/settings")
     def get_settings():
