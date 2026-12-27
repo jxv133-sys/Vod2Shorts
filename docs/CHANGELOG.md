@@ -30,6 +30,9 @@
   doesn't lose them.
 
 ### Changed
+- Quicker Docker builds: one image for the app and the bot, no compilers, and a
+  pinned base image, so a rebuild only redoes what changed. yt-dlp can be
+  updated by itself.
 - Scoring a long video takes seconds instead of half an hour or more, with far
   less memory. Pitch now counts towards the excitement score; before, it always
   failed and was left out.

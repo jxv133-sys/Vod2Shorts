@@ -35,6 +35,8 @@ data/
 .pytest_cache/
 .hypothesis/
 tests/
+docs/
+MagicMock/
 
 # IDE and OS files
 .vscode/
