@@ -798,18 +798,17 @@ def _build_customized_rubric(config: Config) -> str:
 def _call_llm(config: Config, prompt: str) -> str:
     payload = {"model": config.llm_model, "prompt": prompt, "stream": False}
 
-    # Attempt 1: 60-second timeout (increased from 30s)
+    # Large models with several requests queued can take minutes
     try:
-        response = requests.post(config.llm_endpoint, json=payload, timeout=60)
+        response = requests.post(config.llm_endpoint, json=payload, timeout=180)
     except requests.ConnectionError as exc:
         raise LLMScoringError(
             f"LLM endpoint unreachable at {config.llm_endpoint!r}: {exc}"
         ) from exc
     except requests.Timeout:
-        # Retry once with a 45-second timeout (increased from 15s)
-        logger.warning("[Scorer] LLM call timed out after 60s, retrying with 45s timeout (attempt 2/2)…")
+        logger.warning("[Scorer] LLM call timed out after 180s, retrying (attempt 2/2)…")
         try:
-            response = requests.post(config.llm_endpoint, json=payload, timeout=45)
+            response = requests.post(config.llm_endpoint, json=payload, timeout=180)
         except (requests.ConnectionError, requests.Timeout) as exc:
             raise LLMScoringError(
                 f"LLM endpoint unreachable at {config.llm_endpoint!r}: {exc}"

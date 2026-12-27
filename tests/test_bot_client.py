@@ -217,7 +217,7 @@ def test_switching_from_discard_to_keep(monkeypatch):
 
     assert ("review", "c1", "kept") in client.api.calls
     assert message.removed == [("❌", 7)]
-    assert message.content.endswith("✅ Kept · vertical rendering…")
+    assert message.content.endswith("✅ Kept · making the Short…")
     assert watched  # footer updates once the vertical is ready
 
 
@@ -284,7 +284,7 @@ def test_reconcile_applies_reactions_made_while_away(monkeypatch):
                                                      FakeReaction("❌", [])], "unreviewed")
     asyncio.run(client.reconcile_reviews())
     assert ("review", "c1", "kept") in client.api.calls
-    assert message.content.endswith("✅ Kept · vertical rendering…")
+    assert message.content.endswith("✅ Kept · making the Short…")
 
 
 def test_reconcile_leaves_matching_reviews_alone(monkeypatch):

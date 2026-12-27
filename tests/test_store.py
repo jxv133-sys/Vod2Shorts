@@ -19,7 +19,7 @@ from store import Store
     ("top_n", 20, 20),
     ("llm_enabled", "yes", True),
     ("llm_enabled", "off", False),
-    ("vertical_on_keep", False, False),
+    ("edit_style", " HYPE ", "hype"),
     ("download_quality", "1080", 1080),
     ("language", "EN", "en"),
     ("language", "auto", "auto"),
@@ -47,7 +47,7 @@ def test_defaults_match_spec():
     assert DEFAULT_SETTINGS == {
         "top_n": 5, "whisper_model": "base", "language": "auto",
         "llm_enabled": False, "llm_model": "llama3.2:1b",
-        "download_quality": 720, "vertical_on_keep": True, "cache_days": 10,
+        "download_quality": 720, "edit_style": "clean", "cache_days": 10,
     }
 
 

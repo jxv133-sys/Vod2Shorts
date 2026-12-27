@@ -102,8 +102,8 @@ class TestRunPipelineStageOrdering:
             call_order.append("score_segments")
             return scored
 
-        def mock_select_clips(config, scored_, transcript_, video_duration, video_path=None, wav_path=None):
-            call_order.append("select_clips")
+        def mock_pick_clips(config, scored_, transcript_, video_duration, wav_path=None):
+            call_order.append("pick_clips")
             return clips
 
         def mock_extract_clips(config, clips_, video_path):
@@ -119,7 +119,7 @@ class TestRunPipelineStageOrdering:
         with patch("main.extract_audio", mock_extract_audio), \
              patch("main.transcribe", mock_transcribe), \
              patch("main.score_segments", mock_score_segments), \
-             patch("main.select_clips", mock_select_clips), \
+             patch("main.pick_clips", mock_pick_clips), \
              patch("main.extract_clips", mock_extract_clips), \
              patch("main.generate_subtitles", mock_generate_subtitles), \
              patch("main._get_video_duration", return_value=300.0):
@@ -130,7 +130,7 @@ class TestRunPipelineStageOrdering:
             "extract_audio",
             "transcribe",
             "score_segments",
-            "select_clips",
+            "pick_clips",
             "extract_clips",
             "generate_subtitles",
         ]
@@ -155,7 +155,7 @@ class TestRunPipelineStageOrdering:
         with patch("main.extract_audio", return_value=expected_wav), \
              patch("main.transcribe", mock_transcribe), \
              patch("main.score_segments", return_value=scored), \
-             patch("main.select_clips", return_value=clips), \
+             patch("main.pick_clips", return_value=clips), \
              patch("main.extract_clips", return_value=[str(tmp_path / "clip.mp4")]), \
              patch("main.generate_subtitles", return_value=[str(tmp_path / "clip.mp4")]), \
              patch("main._get_video_duration", return_value=300.0):
@@ -247,7 +247,7 @@ class TestSuccessfulRun:
         with patch("main.extract_audio", return_value=str(tmp_path / "audio.wav")), \
              patch("main.transcribe", return_value=transcript), \
              patch("main.score_segments", return_value=scored), \
-             patch("main.select_clips", return_value=clips), \
+             patch("main.pick_clips", return_value=clips), \
              patch("main.extract_clips", return_value=final_paths), \
              patch("main.generate_subtitles", return_value=final_paths), \
              patch("main.generate_report", return_value=str(tmp_path / "output" / "clip_1_0s_why_chosen.txt")), \
@@ -275,7 +275,7 @@ class TestSuccessfulRun:
         with patch("main.extract_audio", return_value=str(tmp_path / "audio.wav")), \
              patch("main.transcribe", return_value=transcript), \
              patch("main.score_segments", return_value=scored), \
-             patch("main.select_clips", return_value=clips), \
+             patch("main.pick_clips", return_value=clips), \
              patch("main.extract_clips", return_value=final_paths), \
              patch("main.generate_subtitles", return_value=final_paths), \
              patch("main.generate_report", return_value="/output/clip_1_0s_why_chosen.txt"), \
@@ -306,7 +306,7 @@ class TestSuccessfulRun:
         with patch("main.extract_audio", return_value=str(tmp_path / "audio.wav")), \
              patch("main.transcribe", return_value=transcript), \
              patch("main.score_segments", return_value=scored), \
-             patch("main.select_clips", return_value=clips), \
+             patch("main.pick_clips", return_value=clips), \
              patch("main.extract_clips", return_value=final_paths), \
              patch("main.generate_subtitles", return_value=final_paths), \
              patch("main.generate_report", return_value="/output/clip_1_0s_why_chosen.txt"), \
@@ -358,6 +358,7 @@ class TestCreatorProfileIntegration:
         args.language = "auto"
         args.no_trim_silence = False
         args.shorts = False
+        args.edit_style = "clean"
         args.clip_tail_padding = 1.5
 
         with patch("pipeline.creator_profile.DEFAULT_PROFILE_DIR", profile_dir):
@@ -391,6 +392,7 @@ class TestCreatorProfileIntegration:
         args.language = "auto"
         args.no_trim_silence = False
         args.shorts = False
+        args.edit_style = "clean"
         args.clip_tail_padding = 1.5
 
         with patch("pipeline.creator_profile.DEFAULT_PROFILE_DIR", profile_dir):
@@ -425,6 +427,7 @@ class TestCreatorProfileIntegration:
         args.language = "auto"
         args.no_trim_silence = False
         args.shorts = False
+        args.edit_style = "clean"
         args.clip_tail_padding = 1.5
 
         config = m.build_config(args, str(tmp_path))
@@ -442,8 +445,7 @@ class TestShorts:
 
     @pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="needs ffmpeg")
     def test_run_pipeline_shorts_produces_vertical(self, tmp_path):
-        """Regression: ShortsFormatter was an empty stub, so --shorts crashed
-        with AttributeError after all the clips had been made."""
+        """--shorts makes a finished Short next to each clip."""
         import os
         import subprocess
         import main as m
@@ -464,26 +466,12 @@ class TestShorts:
         with patch("main.extract_audio", return_value=str(tmp_path / "a.wav")), \
              patch("main.transcribe", return_value=transcript), \
              patch("main.score_segments", return_value=_make_scored_segments(transcript)), \
-             patch("main.select_clips", return_value=_make_clips(1)), \
+             patch("main.pick_clips", return_value=_make_clips(1)), \
              patch("main.extract_clips", return_value=[clip_path]), \
              patch("main.generate_subtitles", return_value=[clip_path]), \
              patch("main._get_video_duration", return_value=300.0), \
-             patch("pipeline.shorts_formatter.FacecamRelocator.detect_facecam", return_value=None):
-            _, _, shorts_paths = m.run_pipeline("/fake/video.mp4", config)
+             patch("pipeline.edit_renderer.FacecamRelocator.detect_facecam", return_value=None):
+            _, _, shorts_paths = m.run_pipeline(clip_path, config)
 
         assert shorts_paths == [str(tmp_path / "clip_1_0s_vertical.mp4")]
         assert os.path.exists(shorts_paths[0])
-
-    def test_shorts_flag_keeps_clean_copy(self, tmp_path):
-        import argparse
-        import main as m
-        args = argparse.Namespace(
-            output_dir=str(tmp_path), whisper_model="base", top_n=5, llm=False,
-            llm_endpoint=None, llm_model="llama3", keywords=None, no_subtitles=False,
-            no_cache=False, language="auto", no_trim_silence=False, shorts=True,
-            clip_tail_padding=1.5, creator_id=None, input_video="x.mp4", url=None,
-            quality=720,
-        )
-        assert m.build_config(args, str(tmp_path)).keep_clean_copy is True
-        args.shorts = False
-        assert m.build_config(args, str(tmp_path)).keep_clean_copy is False

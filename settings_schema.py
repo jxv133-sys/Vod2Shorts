@@ -12,6 +12,7 @@ from typing import Any
 
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large"]
 DOWNLOAD_QUALITIES = [360, 480, 720, 1080]
+EDIT_STYLES = ["off", "clean", "hype"]
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "top_n": 5,
@@ -20,7 +21,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "llm_enabled": False,
     "llm_model": "llama3.2:1b",
     "download_quality": 720,
-    "vertical_on_keep": True,
+    "edit_style": "clean",
     "cache_days": 10,
 }
 
@@ -32,7 +33,7 @@ SETTING_CHOICES: dict[str, list[str] | None] = {
     "llm_enabled": ["true", "false"],
     "llm_model": None,
     "download_quality": [str(q) for q in DOWNLOAD_QUALITIES],
-    "vertical_on_keep": ["true", "false"],
+    "edit_style": EDIT_STYLES,
     "cache_days": None,
 }
 
@@ -43,7 +44,7 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     "llm_enabled": "Score clips with the Ollama server at OLLAMA_HOST",
     "llm_model": "Ollama model name (must be pulled on that server)",
     "download_quality": "Max download resolution",
-    "vertical_on_keep": "Make a 9:16 version when a clip gets ✅",
+    "edit_style": "Editing: off (captions only), clean (cuts, cold opens, zooms) or hype (adds shake and boom)",
     "cache_days": "Days to keep downloaded VODs and unreviewed clips (1–60)",
 }
 
@@ -92,12 +93,17 @@ def validate_setting(key: str, raw: Any) -> Any:
         if value not in DOWNLOAD_QUALITIES:
             raise ValueError(f"download_quality must be one of {', '.join(map(str, DOWNLOAD_QUALITIES))}")
         return value
-    if key in ("llm_enabled", "vertical_on_keep"):
+    if key == "llm_enabled":
         return _bool(key, raw)
     if key == "whisper_model":
         value = str(raw).strip().lower()
         if value not in WHISPER_MODELS:
             raise ValueError(f"whisper_model must be one of {', '.join(WHISPER_MODELS)}")
+        return value
+    if key == "edit_style":
+        value = str(raw).strip().lower()
+        if value not in EDIT_STYLES:
+            raise ValueError(f"edit_style must be one of {', '.join(EDIT_STYLES)}")
         return value
     if key == "language":
         value = str(raw).strip().lower()

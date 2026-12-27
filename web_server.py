@@ -53,7 +53,6 @@ from config import Config
 from main import download_youtube_video
 from pipeline.audio_extractor import extract_audio
 from pipeline.clip_extractor import extract_clips, generate_thumbnail
-from pipeline.clip_selector import select_clips
 from pipeline.exceptions import PipelineError
 from pipeline.facecam_relocator import FacecamRelocator
 from pipeline.models import SessionStore, VerticalFormattingJob
@@ -62,6 +61,9 @@ from pipeline.scorer import score_segments
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
 from pipeline.models import Transcript
+from pipeline.clip_picker import Loudness, pick_clips, transcript_words
+from pipeline.edit_plan import EditPlan, build_plan
+from pipeline.edit_renderer import render_plan, render_with_fallback
 from pipeline.shorts_formatter import make_vertical, vertical_output_path
 from pipeline.subtitle_generator import clean_copy_path
 import vod_cache
@@ -425,8 +427,8 @@ def _find_clip_by_message(message_id: str) -> tuple[Job, dict] | None:
 def set_clip_review(clip_id: str, review: str, now: float) -> dict:
     """Apply a review to a clip and return the clip.
 
-    kept: clears any pending discard and queues a vertical version (when the
-    vertical_on_keep setting is on and none exists yet). discarded: files are
+    kept: clears any pending discard and queues the Short if it's missing (it
+    failed, or the clip was made by an older version). discarded: files are
     deleted by the maintenance loop an hour later unless the clip is kept
     again first. unreviewed: back to neutral.
 
@@ -448,7 +450,7 @@ def set_clip_review(clip_id: str, review: str, now: float) -> dict:
             clip["discard_after"] = now + DISCARD_GRACE_SECONDS
         else:
             clip["discard_after"] = 0.0
-        if (review == "kept" and _current_settings().get("vertical_on_keep", True)
+        if (review == "kept"
                 and clip.get("vertical_status", "none") in ("none", "failed")):
             clip["vertical_status"] = "queued"
             queue_vertical = True
@@ -459,7 +461,7 @@ def set_clip_review(clip_id: str, review: str, now: float) -> dict:
 
 
 CLIP_FILE_SUFFIXES = (".mp4", ".srt", "_why_chosen.txt", "_thumb.jpg", "_preview.mp4",
-                      "_clean.mp4", "_vertical.mp4")
+                      "_clean.mp4", "_vertical.mp4", "_vertical_thumb.jpg")
 
 
 def _delete_clip_files(clip: dict) -> tuple[list[str], list[str]]:
@@ -512,6 +514,37 @@ def _vertical_worker() -> None:
             _vertical_queue.task_done()
 
 
+def _edit_short(job: Job, clip, words, loudness, clip_path: str) -> dict:
+    """Render a clip's finished Short; returns the fields to store on the clip."""
+    out = vertical_output_path(clip_path)
+    try:
+        plan = render_with_fallback(clip, words, loudness, job.video_path, out, job.config,
+                                    detect_from=clip_path)
+    except PipelineError as exc:
+        # Keep the clip: the original is fine and the Short can be retried
+        job.add_log(f"[Editor] Clip #{clip.rank} couldn't be edited: {exc}")
+        return {"vertical_status": "failed", "vertical_path": None, "short_error": str(exc)[:300],
+                "edit_plan": build_plan(clip, words, loudness, "off").to_dict()}
+    return {"vertical_status": "done", "vertical_path": out, "short_error": "",
+            "short_duration": round(plan.duration, 2), "edit_plan": plan.to_dict()}
+
+
+def _render_saved_plan(job: Job, clip: dict) -> None:
+    """Retry a Short that failed, from the VOD or else from the original clip."""
+    out = vertical_output_path(clip["path"])
+    from_vod = bool(job.video_path) and os.path.exists(job.video_path)
+    plan = EditPlan.from_dict(clip["edit_plan"])
+    try:
+        render_plan(plan, job.video_path if from_vod else clip["path"], out, job.config,
+                    offset=0.0 if from_vod else float(clip.get("start", 0.0)),
+                    detect_from=clip["path"])
+        clip.update(vertical_status="done", vertical_path=out, short_error="",
+                    short_duration=round(plan.duration, 2))
+    except PipelineError as exc:
+        clip.update(vertical_status="failed", short_error=str(exc)[:300])
+    _persist(job)
+
+
 def _render_vertical(job: Job, clip: dict) -> None:
     _log = logging.getLogger(__name__)
     if not os.path.exists(clip["path"]):
@@ -520,6 +553,9 @@ def _render_vertical(job: Job, clip: dict) -> None:
         return
     clip["vertical_status"] = "running"
     _persist(job)
+    if clip.get("edit_plan"):
+        _render_saved_plan(job, clip)
+        return
     clean = clean_copy_path(clip["path"])
     source = clean if os.path.exists(clean) else clip["path"]
     transcript = None
@@ -702,8 +738,10 @@ def _run_pipeline_for_job(job: Job) -> None:
 def _clip_title(clip, scored_segments) -> str:
     """The LLM title of the clip's best-scoring segment ("" without the LLM).
 
-    Same seed lookup as the why-chosen report.
+    The judge's title for the finished cut wins when there is one.
     """
+    if clip.judgement and clip.judgement.title:
+        return clip.judgement.title
     candidates = [scored_segments[i] for i in clip.segment_indices
                   if 0 <= i < len(scored_segments)]
     if not candidates:
@@ -786,8 +824,12 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
     cfg.language = settings["language"]
     cfg.llm_enabled = bool(settings["llm_enabled"])
     cfg.llm_model = settings["llm_model"]
-    # Vertical versions are made later from a caption-free copy
-    cfg.keep_clean_copy = True
+    # The picker already cuts tightly, and the Short carries the captions; the
+    # original stays clean for anyone who wants to edit it by hand.
+    cfg.trim_silence = False
+    cfg.burn_subtitles = False
+    cfg.edit_style = settings["edit_style"]
+    cfg.sfx_dir = str(DATA_DIR / "sfx")
     if cfg.llm_enabled:
         _apply_llm_weights(cfg)
         from pipeline.scorer import _check_llm_model_available
@@ -896,7 +938,10 @@ def _execute_pipeline(job: Job) -> None:
         log("[ClipSelector] Starting...")
         t0 = time.time()
         video_duration = _get_video_duration(job.video_path)
-        clips = select_clips(job.config, scored_segments, transcript, video_duration, job.video_path, wav_path)
+        clips = pick_clips(job.config, scored_segments, transcript, video_duration, wav_path,
+                           progress=llm_progress_callback, cancelled=job.cancel_event.is_set)
+        if job.cancel_event.is_set():
+            raise _CancelledError()
         log(f"[ClipSelector] Done in {time.time() - t0:.1f}s — {len(clips)} clip(s) selected")
         job.add_progress(4, total_stages, "Selecting Clips", 75)
 
@@ -906,27 +951,38 @@ def _execute_pipeline(job: Job) -> None:
         # Stage 5: Clip extraction (75% → 85%)
         if job.cancel_event.is_set():
             raise _CancelledError()
-        job.add_progress(5, total_stages, "Extracting Clips", 77)
+        job.add_progress(5, total_stages, "Extracting Clips", 75)
         log("[ClipExtractor] Starting...")
         t0 = time.time()
         clip_paths = extract_clips(job.config, clips, job.video_path)
         log(f"[ClipExtractor] Done in {time.time() - t0:.1f}s")
-        job.add_progress(5, total_stages, "Extracting Clips", 85)
+        job.add_progress(5, total_stages, "Extracting Clips", 77)
 
-        # Stage 6: Subtitle generation (85% → 95%)
-        job.add_progress(6, total_stages, "Generating Subtitles", 87)
-        log("[SubtitleGenerator] Starting...")
+        # Stage 6: Edit the Shorts, then subtitles for the originals (85% → 95%).
+        # The Shorts come first: the originals may get captions burned in.
+        t0 = time.time()
+        words = transcript_words(transcript)
+        loudness = Loudness.from_wav(wav_path)
+        shorts: list[dict] = []
+        for n, (clip, clip_path) in enumerate(zip(clips, clip_paths)):
+            if job.cancel_event.is_set():
+                raise _CancelledError()
+            job.add_progress(6, total_stages, "Editing Shorts", 77 + int(16 * n / len(clips)))
+            log(f"[Editor] Editing clip {n + 1} of {len(clips)}")
+            shorts.append(_edit_short(job, clip, words, loudness, clip_path))
+        log(f"[Editor] Done in {time.time() - t0:.1f}s")
+
         t0 = time.time()
         final_paths = generate_subtitles(job.config, clips, transcript, clip_paths)
         log(f"[SubtitleGenerator] Done in {time.time() - t0:.1f}s")
-        job.add_progress(6, total_stages, "Generating Subtitles", 95)
+        job.add_progress(6, total_stages, "Editing Shorts", 95)
 
         # Stage 7: Why-chosen reports (95% → 100% if no shorts, else 95% → 98%)
         job.add_progress(7, total_stages, "Generating Reports", 97)
         log("[ReportGenerator] Writing selection reports...")
         t0 = time.time()
         result_clips: list[dict] = []
-        for clip, clip_path in zip(clips, final_paths):
+        for clip, clip_path, short in zip(clips, final_paths, shorts):
             if job.cancel_event.is_set():
                 raise _CancelledError()
             report_path = generate_report(clip, scored_segments, transcript, clip_path, job.config)
@@ -938,7 +994,7 @@ def _execute_pipeline(job: Job) -> None:
                 pass
 
             # Generate thumbnail (non-fatal)
-            thumb_path = generate_thumbnail(clip_path)
+            thumb_path = generate_thumbnail(short["vertical_path"] or clip_path)
 
             result_clips.append({
                 "path": clip_path,
@@ -955,11 +1011,14 @@ def _execute_pipeline(job: Job) -> None:
                 "clip_id": uuid.uuid4().hex,
                 "rank": clip.rank,
                 "title": _clip_title(clip, scored_segments),
+                "description": clip.judgement.description if clip.judgement else "",
+                # None = no suggestion; clip_text.text_fields fills in a default
+                "hashtags": (clip.judgement.hashtags or None) if clip.judgement else None,
+                "reason": clip.judgement.reason if clip.judgement else "",
                 "review": "unreviewed",
                 "reviewed_at": 0.0,
                 "discard_after": 0.0,
-                "vertical_status": "none",
-                "vertical_path": None,
+                **short,
                 "discord_message_id": "",
             })
         log(f"[ReportGenerator] Done in {time.time() - t0:.1f}s — {len(result_clips)} report(s)")
@@ -1117,7 +1176,7 @@ def create_job():
     llm_model = request.form.get("llm_model", "llama3")
     output_dir = request.form.get("output_dir", "").strip() or str(OUTPUT_DIR)
     burn_subtitles = request.form.get("burn_subtitles", "true").lower() != "false"
-    trim_silence = request.form.get("trim_silence", "true").lower() != "false"
+    trim_silence = request.form.get("trim_silence", "false").lower() == "true"
     shorts_enabled = request.form.get("shorts_enabled", "false").lower() == "true"
     subtitle_style = request.form.get("subtitle_style", "bubble").strip() or "bubble"
     genre = request.form.get("genre", "auto").strip() or "auto"
@@ -1141,8 +1200,8 @@ def create_job():
     adv_audio_weight      = _float("audio_weight", 0.5)
     adv_min_text_score    = _float("min_text_score", 0.05)
     adv_reaction_weight   = _float("reaction_weight", 3.0)
-    adv_min_clip_duration = _float("min_clip_duration", 30.0)
-    adv_max_clip_duration = _float("max_clip_duration", 100.0)
+    adv_min_clip_duration = _float("min_clip_duration", 15.0)
+    adv_max_clip_duration = _float("max_clip_duration", 45.0)
     adv_min_clip_spacing  = _float("min_clip_spacing", 300.0)
     adv_spike_pct         = _float("llm_audio_spike_percentage", 0.2)
     adv_llm_audio_gate    = _bool_field("llm_audio_gate", True)
@@ -1187,6 +1246,10 @@ def create_job():
     cfg.reaction_weight = adv_reaction_weight
     cfg.min_clip_duration = adv_min_clip_duration
     cfg.max_clip_duration = adv_max_clip_duration
+    # The LLM may stretch a cut by a third, up to a minute
+    cfg.clip_hard_max = max(adv_max_clip_duration, min(60.0, adv_max_clip_duration * 4 / 3))
+    cfg.edit_style = _current_settings()["edit_style"]
+    cfg.sfx_dir = str(DATA_DIR / "sfx")
     cfg.min_clip_spacing = adv_min_clip_spacing
     cfg.llm_audio_spike_percentage = adv_spike_pct
     cfg.llm_audio_gate = adv_llm_audio_gate

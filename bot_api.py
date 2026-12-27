@@ -110,10 +110,10 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
             "rank": clip.get("rank", 0),
             "start": start,
             "end": end,
-            "duration": round(end - start, 2),
+            "duration": _float(clip.get("short_duration")) or round(end - start, 2),
             "score": _float(clip.get("score")),
             "title": clip.get("title", ""),
-            "reason": _read_reason(clip),
+            "reason": clip.get("reason") or _read_reason(clip),
             "review": clip.get("review", "unreviewed"),
             "vertical_status": clip.get("vertical_status", "none"),
             "discord_message_id": clip.get("discord_message_id", ""),
@@ -264,10 +264,14 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
         if found is None:
             return _error("Clip not found", 404)
         _job, clip = found
+        # Review the finished Short: it is what gets posted
         path = clip.get("path") or ""
+        short = clip.get("vertical_path") or ""
+        if clip.get("vertical_status") == "done" and os.path.isfile(short):
+            path = short
         if not os.path.isfile(path):
             return _error("That clip's file is gone", 404)
-        out_path = os.path.splitext(path)[0] + "_preview.mp4"
+        out_path = os.path.splitext(clip["path"])[0] + "_preview.mp4"
         try:
             make_preview(path, max_bytes, out_path)
         except PreviewTooLarge as exc:

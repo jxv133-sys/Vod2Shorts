@@ -95,11 +95,11 @@ def review_footer(clip: dict) -> str:
     if review == "kept":
         vertical = clip.get("vertical_status", "none")
         if vertical in ("queued", "running"):
-            return "✅ Kept · vertical rendering…"
+            return "✅ Kept · making the Short…"
         if vertical == "done":
-            return "✅ Kept · vertical ready"
+            return "✅ Kept · Short ready"
         if vertical == "failed":
-            return "✅ Kept · vertical failed"
+            return "✅ Kept · making the Short failed"
         return "✅ Kept"
     return "✅ keep · ❌ discard"
 

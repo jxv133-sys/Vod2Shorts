@@ -217,7 +217,9 @@ def _build_no_facecam_filter(src_width: int, src_height: int, layout: CanvasLayo
     logger.info("No facecam: fitting %dx%d frame over blurred background", src_width, src_height)
     return (
         f"[0:v]split=2[bg][fg];"
-        f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=20:5[bgblur];"
+        # Blurring a quarter-size copy looks the same and is many times faster
+        f"[bg]scale={w // 4}:{h // 4}:force_original_aspect_ratio=increase,crop={w // 4}:{h // 4},"
+        f"boxblur=5:5,scale={w}:{h}[bgblur];"
         f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease,"
         f"scale=trunc(iw/2)*2:trunc(ih/2)*2[fgfit];"
         f"[bgblur][fgfit]overlay=(W-w)/2:(H-h)/2[with_facecam]"

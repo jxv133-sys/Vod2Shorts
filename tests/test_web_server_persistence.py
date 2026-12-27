@@ -13,6 +13,8 @@ import pytest
 
 import web_server
 from config import Config
+from pipeline.edit_plan import EditPlan, build_plan
+from pipeline.exceptions import ShortsFormattingError
 from pipeline.models import Clip, LLMMetadata, ScoredSegment, Segment, Transcript
 from store import Store
 from web_server import Job, JobStatus
@@ -133,6 +135,11 @@ def test_gui_url_job_returns_immediately(client, monkeypatch):
     assert job.source == "gui-url" and job.source_url == "https://youtu.be/abc"
 
 
+def _fake_render(clip, words, loudness, source, out, config, **k):
+    open(out, "w").close()
+    return build_plan(clip, words, loudness, config.edit_style)
+
+
 def _patch_pipeline_stages(monkeypatch, tmp_path):
     """Replace every stage after the download with a cheap fake."""
     seg = Segment(0.0, 5.0, "hello")
@@ -155,7 +162,8 @@ def _patch_pipeline_stages(monkeypatch, tmp_path):
     monkeypatch.setattr(web_server, "extract_audio", lambda c, v: str(tmp_path / "a.wav"))
     monkeypatch.setattr(web_server, "transcribe", lambda c, w, **k: transcript)
     monkeypatch.setattr(web_server, "score_segments", lambda c, t, w, **k: scored)
-    monkeypatch.setattr(web_server, "select_clips", lambda *a, **k: [clip])
+    monkeypatch.setattr(web_server, "pick_clips", lambda *a, **k: [clip])
+    monkeypatch.setattr(web_server, "render_with_fallback", _fake_render)
     monkeypatch.setattr(web_server, "extract_clips", extract)
     monkeypatch.setattr(web_server, "generate_subtitles", lambda c, cl, t, p: p)
     monkeypatch.setattr(web_server, "generate_report", report)
@@ -191,10 +199,12 @@ def test_discord_job_download_stage_sets_title_and_folder(server, monkeypatch):
     assert job.video_title == "My VOD"
     assert os.path.basename(job.config.output_dir).startswith("My_VOD_")
     assert os.path.dirname(job.config.output_dir) == str(server / "output")
-    assert job.config.keep_clean_copy is True
+    assert job.config.burn_subtitles is False and job.config.edit_style == "clean"
     clip = job.result_clips[0]
     assert clip["title"] == "Insane clutch"
-    assert clip["review"] == "unreviewed" and clip["vertical_status"] == "none"
+    assert clip["review"] == "unreviewed" and clip["vertical_status"] == "done"
+    assert os.path.isfile(clip["vertical_path"]) and clip["edit_plan"]["ranges"]
+    assert clip["hashtags"] is None  # no judge, so the default applies
     assert len(clip["clip_id"]) == 32
     assert job.finished_at > 0
 
@@ -270,13 +280,43 @@ def test_keep_queues_vertical_once(server, monkeypatch):
     assert not os.path.exists(made[0])  # clean copy removed after the vertical exists
 
 
-def test_keep_does_not_queue_vertical_when_setting_off(server, monkeypatch):
-    _done_job(server)
-    web_server._store.update_settings({"vertical_on_keep": "false"})
-    queued = []
-    monkeypatch.setattr(web_server, "_queue_vertical", lambda job, clip: queued.append(clip))
-    web_server.set_clip_review("job-1-c1", "kept", 1.0)
-    assert queued == []
+def test_failed_edit_keeps_the_clip_and_is_retried_on_keep(server, monkeypatch):
+    _patch_pipeline_stages(monkeypatch, server)
+    src = server / "data" / "v.mp4"
+    src.write_bytes(b"v")
+    monkeypatch.setattr(web_server.vod_cache, "fetch_vod", lambda *a, **k: (str(src), "T"))
+
+    def broken(*a, **k):
+        raise ShortsFormattingError("no ffmpeg today")
+    monkeypatch.setattr(web_server, "render_with_fallback", broken)
+    job = _discord_job(server)
+    web_server._execute_pipeline(job)
+    clip = job.result_clips[0]
+    assert job.status == JobStatus.DONE
+    assert clip["vertical_status"] == "failed" and "no ffmpeg" in clip["short_error"]
+
+    rendered = []
+
+    def fake_render(plan, source, out, config, offset=0.0, **k):
+        rendered.append((source, offset))
+        open(out, "w").close()
+    monkeypatch.setattr(web_server, "render_plan", fake_render)
+    web_server.set_clip_review(clip["clip_id"], "kept", 1.0)
+    web_server._vertical_queue.join()
+    assert rendered == [(str(src), 0.0)]
+    assert clip["vertical_status"] == "done" and clip["short_error"] == ""
+
+
+def test_retry_uses_the_original_clip_once_the_vod_is_gone(server, monkeypatch):
+    job = _done_job(server)
+    clip = job.result_clips[0]
+    clip.update(edit_plan=EditPlan("off", [[40, 60]]).to_dict(), start=40.0, vertical_status="failed")
+    job.video_path = "/gone.mp4"
+    seen = []
+    monkeypatch.setattr(web_server, "render_plan",
+                        lambda plan, source, out, config, offset, **k: seen.append((source, offset)))
+    web_server._render_vertical(job, clip)
+    assert seen == [(clip["path"], 40.0)]
 
 
 def test_review_is_saved(server, monkeypatch):

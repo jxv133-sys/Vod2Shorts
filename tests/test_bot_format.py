@@ -86,13 +86,13 @@ def test_review_footer_states():
     assert review_footer({"review": "discarded"}) == \
         "❌ Discarded (files deleted in 1h — react ✅ to undo)"
     assert review_footer({"review": "kept", "vertical_status": "queued"}) == \
-        "✅ Kept · vertical rendering…"
+        "✅ Kept · making the Short…"
     assert review_footer({"review": "kept", "vertical_status": "running"}) == \
-        "✅ Kept · vertical rendering…"
+        "✅ Kept · making the Short…"
     assert review_footer({"review": "kept", "vertical_status": "done"}) == \
-        "✅ Kept · vertical ready"
+        "✅ Kept · Short ready"
     assert review_footer({"review": "kept", "vertical_status": "failed"}) == \
-        "✅ Kept · vertical failed"
+        "✅ Kept · making the Short failed"
     assert review_footer({"review": "kept", "vertical_status": "none"}) == "✅ Kept"
 
 

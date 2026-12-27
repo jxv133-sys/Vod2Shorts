@@ -36,7 +36,7 @@ def _duration(path: str) -> float:
 def _encode(clip_path: str, out_path: str, video_kbps: int) -> None:
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error", "-i", clip_path,
-        "-vf", "scale=-2:'min(480,ih)'",
+        "-vf", "scale='if(gt(iw,ih),-2,2*trunc(min(480,iw)/2))':'if(gt(iw,ih),2*trunc(min(480,ih)/2),-2)'",
         "-c:v", "libx264", "-preset", "veryfast",
         "-b:v", f"{video_kbps}k", "-maxrate", f"{video_kbps}k", "-bufsize", f"{2 * video_kbps}k",
         "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k",
@@ -51,13 +51,15 @@ def _encode(clip_path: str, out_path: str, video_kbps: int) -> None:
 def make_preview(clip_path: str, max_bytes: int, out_path: str) -> str:
     """Encode *clip_path* to *out_path* at no more than *max_bytes*; return out_path.
 
-    An existing preview at *out_path* is reused when it already fits.
+    An existing preview at *out_path* is reused when it fits and is newer than
+    the clip.
 
     Raises:
         PreviewTooLarge: the clip can't fit at a usable bitrate.
         RuntimeError: ffmpeg failed.
     """
-    if os.path.isfile(out_path) and os.path.getsize(out_path) <= max_bytes:
+    if (os.path.isfile(out_path) and os.path.getsize(out_path) <= max_bytes
+            and os.path.getmtime(out_path) >= os.path.getmtime(clip_path)):
         return out_path
 
     duration = _duration(clip_path)
