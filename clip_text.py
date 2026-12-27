@@ -45,6 +45,22 @@ def clean_hashtags(value) -> list[str]:
     return tags[:MAX_HASHTAGS]
 
 
+def clean_changes(changes: dict) -> dict:
+    """Cleaned values for an edit of some of the three fields.
+
+    Raises:
+        ValueError: nothing to change, an unknown field, or an empty title.
+    """
+    cleaners = {"title": clean_title, "description": clean_description, "hashtags": clean_hashtags}
+    unknown = [k for k in changes if k not in cleaners]
+    if unknown or not changes:
+        raise ValueError(f"Send one or more of: {', '.join(cleaners)}")
+    out = {key: cleaners[key](value) for key, value in changes.items()}
+    if out.get("title") == "":
+        raise ValueError("The title can't be empty")
+    return out
+
+
 def text_fields(clip: dict, video_title: str = "") -> dict:
     """A clip's title, description and hashtags, with defaults for gaps."""
     hashtags = clip.get("hashtags")

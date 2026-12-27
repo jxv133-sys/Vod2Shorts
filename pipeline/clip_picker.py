@@ -263,7 +263,7 @@ Score from 1 to 10. Be strict: 5 is average, 8 is rare.
 
 better_first_line / better_last_line: the line numbers this clip should start and end on.
 Choose the version with the strongest opening and only the setup it needs, between
-{config.min_clip_duration:.0f} and {config.clip_hard_max:.0f} seconds long. Repeat the current
+{config.min_clip_duration:.0f} and {max(config.clip_hard_max, config.max_clip_duration):.0f} seconds long. Repeat the current
 lines if the cut is already right.
 
 Then write, for the version you chose:
@@ -325,7 +325,7 @@ def judge_cut(clip: Clip, sentences: list[Sentence], loudness: Loudness,
     length = end - start
     contains_peak = clip.peak is None or start <= clip.peak <= end + 1.0
     changed = abs(start - clip.start) > 0.7 or abs(end - clip.end) > 0.7
-    if changed and contains_peak and config.min_clip_duration * 0.8 <= length <= config.clip_hard_max:
+    if changed and contains_peak and config.min_clip_duration * 0.8 <= length <= max(config.clip_hard_max, config.max_clip_duration):
         return judgement, (start, end)
     return judgement, None
 

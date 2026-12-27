@@ -70,8 +70,11 @@ def make_progress_hook(
     return hook
 
 
-def probe(url: str, cookies_file: str | None = None) -> dict:
+def probe(url: str, cookies_file: str | None = None, any_site: bool = False) -> dict:
     """Read a link's metadata without downloading, and check it's a VOD we take.
+
+    ``any_site`` skips the YouTube/Twitch check (the web GUI takes any site
+    yt-dlp can read).
 
     Raises:
         VodRejected: with a message suitable for showing to the Discord user.
@@ -94,7 +97,7 @@ def probe(url: str, cookies_file: str | None = None) -> dict:
         raise VodRejected("That's a playlist — send a link to a single video or VOD")
     if info.get("is_live"):
         raise VodRejected("That's a live stream — wait until it's over and send the VOD link")
-    if info.get("extractor") not in ALLOWED_EXTRACTORS:
+    if not any_site and info.get("extractor") not in ALLOWED_EXTRACTORS:
         raise VodRejected("Send a YouTube video or Twitch VOD link "
                           f"(that link is from {info.get('extractor') or 'an unknown site'})")
     return info
@@ -124,6 +127,7 @@ def fetch_vod(
     progress_callback: Callable[[int], None] | None = None,
     cancel_event: threading.Event | None = None,
     cookies_file: str | None = None,
+    any_site: bool = False,
 ) -> tuple[str, str]:
     """Return ``(path, title)`` of the VOD, downloading it unless cached.
 
@@ -132,7 +136,7 @@ def fetch_vod(
     the file was downloaded with (not the video's real height), so a source
     that only exists at 720p isn't downloaded again for every 1080p request.
     """
-    info = probe(url, cookies_file)
+    info = probe(url, cookies_file, any_site)
     key = cache_key(info)
     title = str(info.get("title") or key)
     os.makedirs(cache_dir, exist_ok=True)

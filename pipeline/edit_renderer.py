@@ -53,6 +53,12 @@ def _probe(path: str) -> dict:
             "audio": any(s.get("codec_type") == "audio" for s in streams)}
 
 
+def video_size(path: str) -> tuple[int, int]:
+    """Width and height of the video at *path* in pixels."""
+    info = _probe(path)
+    return info["width"], info["height"]
+
+
 def _fit_facecam(region: FacecamRegion, layout: CanvasLayout) -> tuple[FacecamRegion, CanvasLayout]:
     """Make the facecam fill its strip edge to edge, with no black bars.
 

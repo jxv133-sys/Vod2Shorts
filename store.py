@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS vod_cache (
 JOB_FIELDS = (
     "id", "source", "source_url", "video_title", "video_path", "status", "error",
     "created_at", "finished_at", "output_dir", "config_options",
-    "discord_channel_id", "discord_status_message_id", "clips_posted",
+    "discord_channel_id", "discord_status_message_id", "clips_posted", "batch_id",
 )
 CACHE_FIELDS = ("key", "url", "path", "title", "height", "size_bytes", "downloaded_at")
 
@@ -79,6 +79,11 @@ class Store:
                 "INSERT OR REPLACE INTO clips (clip_id, job_id, rank, data) VALUES (?, ?, ?, ?)",
                 rows,
             )
+
+    def delete_job(self, job_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM clips WHERE job_id = ?", (job_id,))
+            self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
 
     def load_jobs(self) -> list[dict]:
         with self._lock:

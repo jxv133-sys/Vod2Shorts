@@ -122,8 +122,8 @@ def test_running_job_marked_failed_on_reload(server):
 
 def test_gui_url_job_returns_immediately(client, monkeypatch):
     release = threading.Event()
-    monkeypatch.setattr(web_server, "download_youtube_video",
-                        lambda *a, **k: release.wait(5) or "/never")
+    monkeypatch.setattr(web_server.vod_cache, "fetch_vod",
+                        lambda *a, **k: release.wait(5) or ("/never", "T"))
     t0 = time.time()
     resp = client.post("/api/jobs", data={"youtube_url": "https://youtu.be/abc"})
     release.set()
@@ -184,7 +184,7 @@ def test_discord_job_download_stage_sets_title_and_folder(server, monkeypatch):
     calls = {}
 
     def fake_fetch(url, cache_dir, store, max_height, progress_callback=None,
-                   cancel_event=None, cookies_file=None):
+                   cancel_event=None, cookies_file=None, any_site=False):
         calls.update(url=url, cache_dir=cache_dir, max_height=max_height)
         progress_callback(40)
         return str(src), "My VOD"
