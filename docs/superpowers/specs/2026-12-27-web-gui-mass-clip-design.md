@@ -1,6 +1,6 @@
 # Web GUI rebuild, mass clip and Ready folders
 
-Status: waiting for approval
+Status: approved and built
 
 ## Why
 

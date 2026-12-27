@@ -74,6 +74,7 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         return {
             "clip_id": clip.get("clip_id", ""), "job_id": job.job_id,
             "video_title": job.video_title or os.path.basename(job.video_path) or job.source_url,
+            "video_duration": _float(job.job_config_options.get("video_duration")),
             "job_created_at": job.created_at, "rank": clip.get("rank", 0),
             "start": start, "end": end, "score": _float(clip.get("score")),
             "duration": _float(clip.get("short_duration")) or round(end - start, 2),
@@ -151,6 +152,10 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         except (ValueError, AttributeError) as exc:
             return _error(str(exc), 400)
 
+        output_dir = str(body.get("output_dir") or "").strip()
+        if "://" in output_dir:
+            return _error("The output folder must be a folder on the server, not a link", 400)
+
         batch_id = uuid.uuid4().hex
         jobs = []
         sources = [(link, {}) for link in links] + \
@@ -158,7 +163,8 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         for url, video in sources:
             try:
                 jobs.append(server._create_url_job(url, "gui-url", options, extras=extras,
-                                                   batch_id=batch_id, **video))
+                                                   batch_id=batch_id, output_dir=output_dir,
+                                                   **video))
             except PipelineError as exc:
                 errors.append({"link": url or video.get("video_title", ""), "error": str(exc)})
         if not jobs:

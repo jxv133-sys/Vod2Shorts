@@ -35,8 +35,12 @@ Skip burning subtitles into the video. SRT files are still written alongside
 each clip. Use this during testing — subtitle burn-in is the slowest step.
 
 **`--shorts`**
-Also produce 9:16 vertical versions (`*_vertical.mp4`) with facecam detection
-and animated word-by-word captions.
+Also make an edited 9:16 Short (`*_vertical.mp4`) from each clip, with facecam
+detection and word-by-word captions.
+
+**`--edit-style off|clean|hype`** *(default: `clean`)*
+How `--shorts` edits. `off`: layout and captions only. `clean`: pause cuts, a
+cold open and zooms. `hype`: also shake and a boom on the peak.
 
 **`--no-trim-silence`**
 Keep silent lead-in/tail. By default, silence at the edges of a clip is trimmed
@@ -207,15 +211,17 @@ Needs the web server running with the same `VOD2SHORTS_API_TOKEN`.
 
 | Command | What it does |
 |---------|--------------|
-| `/clip link: [clips 1–20] [quality 360/480/720/1080] [llm]` | Start a job from a YouTube video or Twitch VOD |
+| `/clip link: [clips 1–20] [quality 360/480/720/1080] [llm]` | Start a job per YouTube or Twitch VOD link (up to 10, separated by spaces) |
 | `/clip cached:` | Start a job from an already-downloaded VOD (autocompletes) instead of a link |
+| `/edit clip:` | Edit a clip's title, description and hashtags |
+| `/tags add\|remove clip: tags:` | Add or remove hashtags |
 | `/jobs` | Running and queued jobs |
 | `/cancel job:` | Cancel a running or queued job |
 | `/settings show` | Show the settings |
-| `/settings set key: value:` | Change one (`top_n`, `whisper_model`, `language`, `llm_enabled`, `llm_model`, `download_quality`, `vertical_on_keep`, `cache_days`) |
+| `/settings set key: value:` | Change one (`top_n`, `whisper_model`, `language`, `llm_enabled`, `llm_model`, `download_quality`, `edit_style`, `cache_days`) |
 | `/cache` | Cached VODs and days left |
 
-React ✅ to keep a clip (a vertical version is made) or ❌ to discard it
+React ✅ to keep a clip (it moves to Ready in the web UI) or ❌ to discard it
 (deleted after an hour). Unreviewed clips and cached VODs are deleted after
 `cache_days`.
 

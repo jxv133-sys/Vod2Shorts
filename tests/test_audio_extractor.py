@@ -288,3 +288,16 @@ class TestDetectFFmpegVersion:
         from pipeline.audio_extractor import FFMPEG_VERSION
 
         assert isinstance(FFMPEG_VERSION, int)
+
+
+def test_a_broken_file_gives_a_short_error_without_the_ffmpeg_banner(tmp_path):
+    """The message is shown in the web page and in Discord."""
+    video = tmp_path / "broken.mp4"
+    video.write_bytes(b"not a video")
+    config = Config(work_dir=str(tmp_path))
+    with pytest.raises(AudioExtractionError) as err:
+        extract_audio(config, str(video))
+    message = str(err.value)
+    assert "Invalid data found" in message
+    assert "configuration:" not in message
+    assert len(message.replace(str(video), "")) < 300

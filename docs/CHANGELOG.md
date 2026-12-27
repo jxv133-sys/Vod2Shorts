@@ -1,5 +1,33 @@
 # Changelog
 
+## Better clips, mass clip, new web page - December 2026
+
+### Added
+- **New clip picking:** clips start and end on whole sentences around a real
+  peak. With the LLM on, it judges whole clips on hook, payoff and whether
+  they make sense alone, then writes the text.
+- **Edited Shorts:** every clip gets a 9:16 Short before review, with pause
+  cuts, a cold open, zooms and key words coloured in the captions, in one
+  encode. `edit_style` is `off`, `clean` or `hype`. Your own sounds go in
+  `data/sfx/`.
+- **Mass clip:** paste many links in the web page, or up to 10 in `/clip`.
+- **Ready page:** download a folder per kept clip with `short.mp4` and
+  `upload.txt`, and mark clips as uploaded.
+- **Editing clip text** in the web page or with `/edit` and `/tags` in
+  Discord; each side shows the other's changes.
+- **Facecam box:** mark the camera by hand and make the Short again.
+
+### Changed
+- The web page is rebuilt as New batch, Review, Ready and Settings. It shares
+  its saved settings and downloaded VODs with the Discord bot.
+- `main.py --shorts` uses the new editing, with `--edit-style`.
+- A file FFmpeg can't read gives a one-line error instead of its full output.
+
+### Removed
+- `vertical_on_keep` (Shorts are always made; `edit_style` replaces it), and
+  the web page's mini-editor, clip spacing, minimum text score and tail
+  padding options.
+
 ## Pick a downloaded VOD - December 2026
 
 ### Added

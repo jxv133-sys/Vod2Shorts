@@ -1,6 +1,6 @@
 # Better clips: picking, intros and effects
 
-Status: waiting for approval. Built first, before the web GUI
+Status: approved and built. Built first, before the web GUI
 (`2026-12-27-web-gui-mass-clip-design.md`).
 
 ## Why

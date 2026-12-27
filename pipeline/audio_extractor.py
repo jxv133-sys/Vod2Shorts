@@ -91,6 +91,7 @@ def extract_audio(config: Config, video_path: str) -> str:
     # 3. Invoke FFmpeg to extract audio.
     cmd = [
         "ffmpeg",
+        "-hide_banner",
         "-y",           # overwrite output without prompting
         "-threads", "0", # use all available CPU cores
         "-i", video_path,
@@ -112,16 +113,19 @@ def extract_audio(config: Config, video_path: str) -> str:
     # 4. Detect "no audio" conditions in FFmpeg stderr.
     for indicator in _NO_AUDIO_INDICATORS:
         if indicator in stderr_lower:
+            logger.error("No audio in %s: %s", video_path, result.stderr.strip())
             raise AudioExtractionError(
-                f"No audio track found in '{video_path}'. "
-                f"FFmpeg output: {result.stderr.strip()}"
+                f"No audio track found in '{video_path}'."
             )
 
     # 5. Raise on non-zero exit code.
     if result.returncode != 0:
+        # The full output goes to the log; the error is shown to people
+        logger.error("FFmpeg failed on %s: %s", video_path, result.stderr.strip())
+        reason = (result.stderr.strip().splitlines() or ["no output"])[-1][-200:]
         raise AudioExtractionError(
             f"FFmpeg exited with code {result.returncode} while processing "
-            f"'{video_path}'. stderr: {result.stderr.strip()}"
+            f"'{video_path}': {reason}"
         )
 
     # 6. Return the path to the extracted WAV file.
