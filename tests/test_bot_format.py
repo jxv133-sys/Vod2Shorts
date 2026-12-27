@@ -71,7 +71,7 @@ def test_clip_text_matches_spec_example():
             "reason": "High audio energy — loud or energetic moment"}
     text = clip_text(clip, 5)
     assert text.splitlines()[0] == "🎬 Clip 2 of 5 — 10:39 → 11:24 (45s) · score 0.81"
-    assert '"no way he hit that shot from across the map"' in text
+    assert "**no way he hit that shot from across the map**" in text
     assert "High audio energy" in text
 
 

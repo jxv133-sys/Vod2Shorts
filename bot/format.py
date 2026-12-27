@@ -79,10 +79,33 @@ def clip_text(clip: dict, total: int) -> str:
     lines = [f"🎬 Clip {clip.get('rank', '?')} of {total} — {fmt_time(start)} → "
              f"{fmt_time(end)} ({round(duration)}s) · score {float(clip.get('score') or 0):.2f}"]
     if clip.get("title"):
-        lines.append(f"\"{clip['title']}\"")
+        lines.append(f"**{clip['title']}**")
+    if clip.get("description"):
+        lines.append(_shorten(clip["description"], 900))
+    if clip.get("hashtags"):
+        lines.append(_shorten(" ".join(clip["hashtags"]), 400))
     if clip.get("reason"):
-        lines.append(clip["reason"])
+        lines.append(f"-# Why: {_shorten(' '.join(clip['reason'].split()), 300)}")
     return "\n".join(lines)
+
+
+def _shorten(text: str, limit: int) -> str:
+    """Cut long text so a clip post always fits in one message, footer included."""
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def preview_note(content: str) -> str:
+    """The "no preview" line of a clip post, if it has one."""
+    return next((line for line in content.split("\n")
+                 if line == NO_PREVIEW or line.startswith("_(No preview")), "")
+
+
+def clip_label(clip: dict, with_vod: bool = True) -> str:
+    """How a clip shows in the clip: suggestions (at most 100 characters)."""
+    title = clip.get("title") or f"Clip {clip.get('rank', '?')}"
+    mark = {"kept": "✅ "}.get(clip.get("review", ""), "")
+    vod = f" — {clip['video_title']}" if with_vod and clip.get("video_title") else ""
+    return _shorten(f"{mark}#{clip.get('rank', '?')} {title}{vod}", 100)
 
 
 NO_PREVIEW = "_(Too long for a Discord preview — download it from the web GUI.)_"

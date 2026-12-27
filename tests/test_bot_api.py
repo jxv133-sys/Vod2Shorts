@@ -420,3 +420,42 @@ def test_settings_show_the_ollama_endpoint(client, monkeypatch):
     monkeypatch.delenv("OLLAMA_HOST")
     body = client.patch("/api/bot/settings", headers=AUTH, json={"top_n": 4}).get_json()
     assert body["endpoints"] == {"ollama": ""}
+
+
+# ---------------------------------------------------------------------------
+# Clip text and message syncing
+# ---------------------------------------------------------------------------
+
+def test_edits_show_as_changed_until_synced(server, client):
+    job = _job(server)
+    job.result_clips[0]["discord_message_id"] = "77"
+    url = "/api/bot/clips/job-1-c1"
+    assert client.patch(url, json={"hashtags": ["one"]}, headers=AUTH).get_json()["hashtags"] == ["#one"]
+    [changed] = client.get("/api/bot/clips/changed", headers=AUTH).get_json()["clips"]
+    assert changed["channel_id"] == "chan-1" and changed["total"] == 2
+    client.patch(url, json={"title": "Again"}, headers=AUTH)  # edited while syncing
+    client.post(url + "/synced", json={"sync": changed["sync"]}, headers=AUTH)
+    [changed] = client.get("/api/bot/clips/changed", headers=AUTH).get_json()["clips"]
+    assert changed["title"] == "Again"
+    client.post(url + "/synced", json={"sync": changed["sync"]}, headers=AUTH)
+    assert client.get("/api/bot/clips/changed", headers=AUTH).get_json()["clips"] == []
+
+
+def test_clip_text_has_defaults_and_errors(server, client):
+    _job(server)
+    clip = client.get("/api/bot/clips/job-1-c1", headers=AUTH).get_json()
+    assert (clip["title"], clip["description"], clip["hashtags"]) == ("Moment 1", "", ["#shorts"])
+    assert client.get("/api/bot/clips/nope", headers=AUTH).status_code == 404
+    assert client.patch("/api/bot/clips/job-1-c1", json={"x": 1}, headers=AUTH).status_code == 400
+    assert client.patch("/api/bot/clips/job-1-c1", json={"title": "x"}).status_code == 401
+    listed = client.get("/api/bot/clips/all", headers=AUTH).get_json()["clips"]
+    assert [c["thread_id"] for c in listed] == ["chan-1", "chan-1"]
+
+
+def test_gui_reviews_are_not_undone_by_old_reactions(server, client):
+    job = _job(server)
+    for clip in job.result_clips:
+        clip["discord_message_id"] = clip["clip_id"]
+    web_server.set_clip_review("job-1-c1", "kept", 1.0, by="gui")
+    posted = client.get("/api/bot/clips?posted=1", headers=AUTH).get_json()["clips"]
+    assert [c["clip_id"] for c in posted] == ["job-1-c2"]

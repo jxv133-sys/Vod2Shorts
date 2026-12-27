@@ -18,9 +18,10 @@ from discord import app_commands
 
 from bot.api import ApiClient, ApiError
 from bot.config import BotConfig
-from bot.format import (ACTIVE, NO_PREVIEW, EditThrottle, cache_text, clip_text, fmt_size,
-                        jobs_text, progress_text, review_footer, settings_text, with_footer)
+from bot.format import (ACTIVE, NO_PREVIEW, EditThrottle, cache_text, clip_label, clip_text,
+                        fmt_size, jobs_text, preview_note, progress_text, review_footer, settings_text, with_footer)
 from bot.reactions import DISCARD, KEEP, review_from_counts
+from clip_text import MAX_DESCRIPTION, MAX_HASHTAGS, MAX_TITLE, clean_hashtags
 from settings_schema import DEFAULT_SETTINGS
 
 logger = logging.getLogger("vod2shorts.bot")
@@ -32,6 +33,9 @@ VERTICAL_POLL_LIMIT = 80  # about 20 minutes
 # Re-read reactions on posted clips this often, to catch any made while the
 # bot or the server was down
 RECONCILE_INTERVAL = 30 * 60
+# Bring messages up to date with edits made in the web GUI this often
+SYNC_INTERVAL = 30.0
+MAX_LINKS = 10
 DEFAULT_UPLOAD_LIMIT = 10 * 1024 * 1024
 UPLOAD_HEADROOM = 512 * 1024
 MESSAGE_LIMIT = 2000
@@ -40,6 +44,12 @@ THREAD_NAME_LIMIT = 100
 
 def _clamp(text: str) -> str:
     return text if len(text) <= MESSAGE_LIMIT else text[:MESSAGE_LIMIT - 1] + "…"
+
+
+def _clip_post(clip: dict, total: int, note: str = "") -> str:
+    """A clip's whole message; the review footer is always its last line."""
+    return _clamp("\n".join(part for part in (clip_text(clip, total), note, review_footer(clip))
+                            if part))
 
 
 @dataclass
@@ -86,6 +96,7 @@ class VodBot(discord.Client):
         self._followers: dict = {}
         self._vertical_watchers: dict = {}
         self._message_locks: dict = {}
+        self._sync_lock = asyncio.Lock()
         self._resumed = False
 
     # -- lifecycle ---------------------------------------------------------------
@@ -111,6 +122,7 @@ class VodBot(discord.Client):
             self._resumed = True
             asyncio.create_task(self._resume_following())
             asyncio.create_task(self._reconcile_loop())
+            asyncio.create_task(self._sync_loop())
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         await self._leave_if_foreign(guild)
@@ -166,6 +178,35 @@ class VodBot(discord.Client):
                 review = review_from_counts(counts[KEEP], counts[DISCARD])
                 if review != item.get("review"):
                     await self._set_review(item["job_id"], item["clip_id"], review, message)
+
+    async def _sync_loop(self) -> None:
+        while True:
+            await asyncio.sleep(SYNC_INTERVAL)
+            try:
+                await self.sync_messages()
+            except ApiError as exc:
+                logger.warning("Couldn't check for clip edits: %s", exc.message)
+            except Exception:  # noqa: BLE001 — keep the loop alive
+                logger.exception("Updating clip messages failed")
+
+    async def sync_messages(self) -> None:
+        """Rewrite the message of every clip that was edited or reviewed elsewhere."""
+        async with self._sync_lock:
+            for clip in await self.api.changed_clips():
+                message_id = int(clip["discord_message_id"])
+                lock = self._message_locks.setdefault(message_id, asyncio.Lock())
+                async with lock:
+                    try:
+                        channel = self.get_partial_messageable(int(clip["channel_id"] or 0))
+                        message = await channel.fetch_message(message_id)
+                        note = preview_note(message.content)
+                        await message.edit(content=_clip_post(clip, clip["total"], note))
+                    except discord.NotFound:
+                        pass  # the message was deleted; nothing to update
+                    except discord.HTTPException as exc:
+                        logger.warning("Couldn't update clip message %s: %s", message_id, exc)
+                        continue  # stays pending
+                await self.api.mark_synced(clip["clip_id"], clip["sync"])
 
     async def _set_review(self, job_id: str, clip_id: str, review: str,
                           message: discord.Message) -> None:
@@ -286,8 +327,7 @@ class VodBot(discord.Client):
                     note = NO_PREVIEW
             except ApiError as exc:
                 note = f"_(No preview: {exc.message})_"
-            body = clip_text(clip, total) + (f"\n{note}" if note else "")
-            content = _clamp(f"{body}\n{review_footer(clip)}")
+            content = _clip_post(clip, total, note)
             message = None
             if data is not None:
                 try:
@@ -296,8 +336,7 @@ class VodBot(discord.Client):
                 except discord.HTTPException as exc:
                     logger.warning("Upload of clip %s failed (%s); posting text only",
                                    clip["clip_id"], exc)
-                    content = _clamp(f"{clip_text(clip, total)}\n{NO_PREVIEW}\n"
-                                     f"{review_footer(clip)}")
+                    content = _clip_post(clip, total, NO_PREVIEW)
             if message is None:
                 try:
                     message = await channel.send(content)
@@ -318,6 +357,15 @@ class VodBot(discord.Client):
 
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
         await self._on_reaction(payload, added=False)
+
+    async def save_clip(self, clip_id: str, changes: dict) -> dict:
+        """Save an edit and update the clip's message right away."""
+        clip = await self.api.edit_clip(clip_id, changes)
+        try:
+            await self.sync_messages()
+        except (ApiError, discord.HTTPException) as exc:
+            logger.warning("Saved, but the message will update later: %s", exc)
+        return clip
 
     async def _on_reaction(self, payload: discord.RawReactionActionEvent, added: bool) -> None:
         if payload.guild_id != self.config.guild_id:
@@ -425,13 +473,43 @@ async def _deferred(interaction: discord.Interaction, make_text) -> None:
     await interaction.followup.send(_clamp(text))
 
 
+class EditClipModal(discord.ui.Modal):
+    """The /edit form, filled with the clip's current text."""
+
+    def __init__(self, client: VodBot, clip: dict) -> None:
+        super().__init__(title="Edit clip", timeout=1800)
+        self.vod_client = client
+        self.clip_id = clip["clip_id"]
+        self.title_input = discord.ui.TextInput(
+            label="Title", default=clip["title"][:MAX_TITLE], max_length=MAX_TITLE)
+        self.description_input = discord.ui.TextInput(
+            label="Description", style=discord.TextStyle.paragraph, required=False,
+            default=clip["description"][:MAX_DESCRIPTION] or None, max_length=MAX_DESCRIPTION)
+        self.hashtags_input = discord.ui.TextInput(
+            label=f"Hashtags (up to {MAX_HASHTAGS})", required=False, max_length=1000,
+            style=discord.TextStyle.paragraph,
+            default=" ".join(clip["hashtags"])[:1000] or None)
+        for item in (self.title_input, self.description_input, self.hashtags_input):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        async def text():
+            clip = await self.vod_client.save_clip(self.clip_id, {
+                "title": self.title_input.value,
+                "description": self.description_input.value,
+                "hashtags": self.hashtags_input.value,
+            })
+            return f"✏️ Saved **{clip['title']}**"
+        await _deferred(interaction, text)
+
+
 def build_client(config: BotConfig) -> VodBot:
     client = VodBot(config)
     api = lambda: client.api  # noqa: E731 — set in setup_hook
     guild = client.guild_obj
 
     @app_commands.command(name="clip", description="Find highlight clips in a YouTube or Twitch VOD")
-    @app_commands.describe(link="YouTube video or Twitch VOD link",
+    @app_commands.describe(link=f"YouTube or Twitch VOD link; up to {MAX_LINKS}, separated by spaces",
                            cached="Or pick a VOD that's already downloaded (no download)",
                            clips="How many clips (default from /settings)",
                            quality="Max download resolution",
@@ -453,17 +531,40 @@ def build_client(config: BotConfig) -> VodBot:
                 "Give either `link` (a YouTube or Twitch VOD) or `cached` "
                 "(a VOD that's already downloaded), not both.")
             return
+        links = list(dict.fromkeys(link.replace(",", " ").split()))
+        if len(links) > MAX_LINKS:
+            await interaction.response.send_message(
+                f"That's {len(links)} links; the most in one go is {MAX_LINKS}.")
+            return
         await interaction.response.defer(thinking=True)
         overrides = {k: v for k, v in (("clips", clips), ("quality", quality), ("llm", llm))
                      if v is not None}
+        if len(links) > 1:
+            lines = [f"🎬 {interaction.user.mention} started {len(links)} VODs:"]
+            for one in links:
+                where, problem = await start_job(channel, one, "", overrides)
+                # <link> stops Discord from embedding the video a second time
+                lines.append(f"• <{one}> — {where.mention}" if where else f"❌ <{one}> — {problem}")
+            # One long error must not push the other lines out of the message
+            room = MESSAGE_LIMIT // len(lines) - 2
+            await interaction.followup.send(_clamp("\n".join(
+                line if len(line) <= room else line[:room - 1] + "…" for line in lines)))
+            return
+        where, problem = await start_job(channel, link, cached, overrides)
+        what = f"<{link}>" if link else f"the downloaded VOD `{cached}`"
+        await interaction.followup.send(_clamp(
+            f"🎬 {interaction.user.mention} started a job for {what} — "
+            f"follow along in {where.mention}" if where else f"❌ {problem}"))
+
+    async def start_job(channel, link: str, cached: str, overrides: dict) -> tuple:
+        """Start one VOD with its own status message and thread.
+
+        Returns (where its clips go, "") or (None, what went wrong)."""
         try:
             job_id = await api().create_job(link, str(channel.id), overrides,
                                             cached=cached or None)
         except ApiError as exc:
-            await interaction.followup.send(_clamp(f"❌ {exc.message}"))
-            return
-        what = f"<{link}>" if link else f"the downloaded VOD `{cached}`"
-
+            return None, exc.message
         placeholder = {"job_id": job_id, "status": "queued", "source_url": link or cached,
                        "created_at": time.time()}
         try:
@@ -473,10 +574,8 @@ def build_client(config: BotConfig) -> VodBot:
                 await api().cancel(job_id)
             except ApiError:
                 pass
-            await interaction.followup.send(
-                "❌ I can't post in this channel, so I cancelled the job. "
-                "Check my Send Messages permission here.")
-            return
+            return None, ("I can't post in this channel, so I cancelled the job. "
+                          "Check my Send Messages permission here.")
         thread = None
         try:
             thread = await status.create_thread(name="VOD", auto_archive_duration=1440)
@@ -487,12 +586,9 @@ def build_client(config: BotConfig) -> VodBot:
             await api().set_job_discord(job_id, str(clip_channel.id), str(status.id))
         except ApiError as exc:
             logger.warning("Couldn't save Discord ids for %s: %s", job_id, exc.message)
-        # <link> stops Discord from embedding the video a second time
-        await interaction.followup.send(_clamp(
-            f"🎬 {interaction.user.mention} started a job for {what} — "
-            f"follow along in {clip_channel.mention}"))
         client.start_following(job_id, Targets(
             channel.get_partial_message(status.id), clip_channel, thread))
+        return clip_channel, ""
 
     @clip.autocomplete("cached")
     async def cached_autocomplete(interaction: discord.Interaction, current: str) -> list:
@@ -571,6 +667,70 @@ def build_client(config: BotConfig) -> VodBot:
             return cache_text(await api().cache())
         await _deferred(interaction, text)
 
-    for command in (clip, jobs, cancel, settings_group, cache):
+    async def clip_choices(interaction: discord.Interaction, current: str) -> list:
+        """Clips by title; inside a VOD's thread, only that VOD's."""
+        try:
+            clips = await api().all_clips()
+        except ApiError:
+            return []
+        here = [c for c in clips if c.get("thread_id") == str(interaction.channel_id)]
+        labels = [(clip_label(c, with_vod=not here), c["clip_id"]) for c in here or clips]
+        return [app_commands.Choice(name=label, value=clip_id) for label, clip_id in labels
+                if current.lower() in label.lower()][:25]
+
+    def _not_found(exc: ApiError) -> str:
+        return "❌ No such clip — pick one from the list." if exc.status in (404, 405) \
+            else f"❌ {exc.message}"
+
+    @app_commands.command(name="edit", description="Change a clip's title, description and hashtags")
+    @app_commands.describe(clip="The clip to edit")
+    @app_commands.autocomplete(clip=clip_choices)
+    async def edit(interaction: discord.Interaction, clip: str) -> None:
+        # A form has to be the first answer, so this can't be deferred
+        try:
+            current = await api().get_clip(clip.strip() or "-")
+        except ApiError as exc:
+            await interaction.response.send_message(_clamp(_not_found(exc)))
+            return
+        await interaction.response.send_modal(EditClipModal(client, current))
+
+    tags_group = app_commands.Group(name="tags", description="Add or remove a clip's hashtags")
+
+    async def _change_tags(interaction, clip_id: str, tags: str, add: bool) -> None:
+        async def text():
+            wanted = clean_hashtags(tags)
+            if not wanted:
+                return "❌ Give at least one hashtag."
+            try:
+                now = (await api().get_clip(clip_id.strip() or "-"))["hashtags"]
+                have = {t.lower() for t in now}
+                if add:
+                    new = now + [t for t in wanted if t.lower() not in have]
+                    if len(new) > MAX_HASHTAGS:
+                        return f"❌ That would be {len(new)} hashtags; the most is {MAX_HASHTAGS}."
+                else:
+                    gone = {t.lower() for t in wanted}
+                    if not gone & have:
+                        return f"❌ It doesn't have those. Its hashtags: {' '.join(now) or 'none'}"
+                    new = [t for t in now if t.lower() not in gone]
+                saved = await client.save_clip(clip_id.strip(), {"hashtags": new})
+            except ApiError as exc:
+                return _not_found(exc)
+            return f"🏷 **{saved['title']}**: {' '.join(saved['hashtags']) or 'no hashtags'}"
+        await _deferred(interaction, text)
+
+    @tags_group.command(name="add", description="Add hashtags to a clip")
+    @app_commands.describe(clip="The clip", tags="Hashtags, separated by spaces")
+    @app_commands.autocomplete(clip=clip_choices)
+    async def tags_add(interaction: discord.Interaction, clip: str, tags: str) -> None:
+        await _change_tags(interaction, clip, tags, add=True)
+
+    @tags_group.command(name="remove", description="Remove hashtags from a clip")
+    @app_commands.describe(clip="The clip", tags="Hashtags, separated by spaces")
+    @app_commands.autocomplete(clip=clip_choices)
+    async def tags_remove(interaction: discord.Interaction, clip: str, tags: str) -> None:
+        await _change_tags(interaction, clip, tags, add=False)
+
+    for command in (clip, edit, tags_group, jobs, cancel, settings_group, cache):
         client.tree.add_command(command, guild=guild)
     return client
