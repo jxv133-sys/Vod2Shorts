@@ -16,6 +16,7 @@ from flask import Blueprint, jsonify, request, send_file
 
 import vod_cache
 from config import default_whisper_url
+from pipeline import gpu_turn
 from clip_text import text_fields
 from pipeline.exceptions import PipelineError
 from preview import PreviewTooLarge, make_preview
@@ -77,7 +78,7 @@ def _ollama_endpoint() -> str:
     host = os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
     if host.endswith("/api/generate"):
         host = host[: -len("/api/generate")]
-    return host
+    return f"{host} (each call waits its turn at Idle Hands)" if gpu_turn.queued(f"{host}/api/generate") else host
 
 
 def cached_vods(server: ModuleType) -> list[dict]:
@@ -90,9 +91,11 @@ def add_settings_routes(bp: Blueprint, server: ModuleType) -> None:
     """GET/PATCH /settings and GET /cache: the same for the bot and the web GUI."""
 
     def _settings_view(settings: dict) -> dict:
+        whisper = "the PC, through Idle Hands" if settings["whisper_on_pc"] else default_whisper_url()
         return {"settings": settings, "descriptions": SETTING_DESCRIPTIONS,
                 "choices": SETTING_CHOICES, "endpoints": {"ollama": _ollama_endpoint(),
-                                                         "whisper": default_whisper_url()}}
+                                                         "whisper": whisper,
+                                                         "idle_hands": gpu_turn.address()}}
 
     @bp.get("/settings")
     def get_settings():

@@ -28,6 +28,7 @@ class Config:
     # Whisper
     whisper_model: str = "base"      # Whisper model size: tiny/base/small/medium/large
     whisper_url: str = field(default_factory=default_whisper_url)  # Whisper server on another machine; "" = local
+    whisper_on_pc: bool = False      # transcribe through Idle Hands instead (pipeline/pc_whisper.py)
     language: str = "auto"           # Transcription language: "auto" for detection, or e.g. "en", "es"
 
     # Scoring weights (must sum to 1.0 when LLM is enabled)

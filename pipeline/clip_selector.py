@@ -9,6 +9,7 @@ import time
 import requests
 
 from config import Config
+from pipeline import gpu_turn
 from pipeline.exceptions import LLMScoringError
 from pipeline.models import Clip, ScoredSegment, Transcript
 
@@ -142,7 +143,7 @@ def refine_clip_boundaries_with_llm(
 
     try:
         payload = {"model": config.llm_model, "prompt": prompt, "stream": False}
-        response = requests.post(config.llm_endpoint, json=payload, timeout=60)
+        response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=60)
         raw = str(response.json().get("response", ""))
     except (requests.ConnectionError, requests.Timeout, Exception) as exc:
         logger.warning("LLM boundary refinement failed for clip at %.1fs: %s", clip.start, exc)

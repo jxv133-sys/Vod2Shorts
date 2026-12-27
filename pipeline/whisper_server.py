@@ -9,6 +9,7 @@ import logging
 import os
 import time
 import wave
+from typing import Iterator
 
 import numpy as np
 import requests
@@ -52,6 +53,15 @@ def transcribe_on_server(url: str, model: str, language: str, wav_path: str,
     """Transcribe *wav_path* in pieces. Raises TranscriptionError, never falls back."""
     logger.info("[Transcriber] Using the Whisper server at %s, model %s", url, model)
     segments: list[Segment] = []
+    for offset, audio, done in audio_pieces(wav_path):
+        segments.extend(_segments(_send(url, model, language, audio), offset))
+        if progress_callback:
+            progress_callback(int(10 + 50 * done))
+    return segments
+
+
+def audio_pieces(wav_path: str) -> Iterator[tuple[float, bytes, float]]:
+    """(start in seconds, WAV file, share of the audio done after it), cut at quiet moments."""
     with wave.open(wav_path, "rb") as wav:
         rate, total = wav.getframerate(), wav.getnframes()
         if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
@@ -62,12 +72,8 @@ def transcribe_on_server(url: str, model: str, language: str, wav_path: str,
             samples = np.frombuffer(wav.readframes(int(PIECE_SECONDS * rate)), dtype=np.int16)
             if start + len(samples) < total:
                 samples = samples[:_quiet_cut(samples, rate)]
-            answer = _send(url, model, language, _wav_bytes(samples, rate))
-            segments.extend(_segments(answer, start / rate))
-            start += len(samples)
-            if progress_callback:
-                progress_callback(int(10 + 50 * start / total))
-    return segments
+            offset, start = start / rate, start + len(samples)
+            yield offset, _wav_bytes(samples, rate), start / total
 
 
 def _quiet_cut(samples: np.ndarray, rate: int) -> int:

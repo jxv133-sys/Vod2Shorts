@@ -367,7 +367,26 @@ model gives clearly better picks. Use the largest one your GPU runs well (a
 ## GPU transcription
 
 Transcribing on the app's CPU is slow. If you have a machine with an NVIDIA
-GPU, run a Whisper server there. [Speaches](https://github.com/speaches-ai/speaches)
+GPU, use it in one of two ways.
+
+### A Windows PC with Idle Hands
+
+Nothing to install on the PC, and no Docker. Set up
+[Idle Hands](#sharing-the-pc-with-idle-hands), then turn on **Transcribe on the
+PC** on the Settings page, or `whisper_on_pc` with `/settings set`. The audio is
+sent to Idle Hands on port 8767, which runs faster-whisper on the graphics card
+and sends the words back.
+
+- The first job sets it up on the PC: Python, faster-whisper and the model go
+  in one folder, `vod2shorts-whisper`, that belongs to Idle Hands' limited
+  user (in its `AppData\Local`, or else in `C:\ProgramData`). That's about 1.5 GB plus the
+  model (up to 3 GB for `large`), so that job takes longer. Delete the folder to undo it.
+- It needs an NVIDIA GTX 10 series card or newer, with a current driver.
+- If the PC can't do it, the job fails and says why; it never switches to the CPU.
+
+### A Whisper server
+
+[Speaches](https://github.com/speaches-ai/speaches)
 works out of the box:
 
 ```bash
@@ -392,36 +411,38 @@ Then set `WHISPER_URL=http://YOUR_GPU_MACHINE:8000` in `.env` and run
 
 ## Sharing the PC with Idle Hands
 
-If the PC with Ollama and Whisper runs Idle Hands, Vod2Shorts can take turns
-with everything else on it. Jobs then use its GPU only when Idle Hands says so.
-On a pause, the LLM or Whisper request that's running is dropped at once and
-sent again afterwards; nothing that was already finished is lost.
+If the PC with Ollama runs Idle Hands, Vod2Shorts can take turns with
+everything else on it. Jobs then use its GPU only when Idle Hands says so. On a
+pause, the request that's running is dropped at once and sent again afterwards;
+nothing that was already finished is lost. Nothing else has to run on the PC.
 
-1. On that PC, get the helper and leave it running (it needs Python, nothing else):
+1. In Idle Hands, turn on **Other computers** and copy the key.
+2. In `.env`, set the PC's address and that key, then run `docker compose up -d`:
 
-   ```powershell
-   curl.exe -o idle_hands_helper.py http://YOUR_SERVER:6800/idle_hands_helper.py
    ```
-   ```powershell
-   python idle_hands_helper.py http://YOUR_SERVER:6800
+   IDLE_HANDS_ADDRESS=192.168.1.50
+   IDLE_HANDS_KEY=the-key
    ```
-
-   It looks for `IdleHands.exe` in `projects\idle-hands` in your user folder;
-   use `--idle-hands PATH` if it's somewhere else.
-2. Turn on **Share the PC with Idle Hands** on the Settings page, or
+3. Turn on **Share the PC with Idle Hands** on the Settings page, or
    `idle_hands` with `/settings set`. New jobs use it.
 
-With a Whisper server in Docker on that PC, add `--whisper-container speaches`.
-The helper starts the container for a turn and stops it on a pause, which is
-what frees its GPU memory. Create the container without
-`--restart unless-stopped`, or it also starts whenever Docker does.
+**Or let Idle Hands queue the LLM calls.** Copy the Ollama address from **Other
+computers** into `OLLAMA_HOST` in `.env`, in place of `http://...:11434`, and
+set `IDLE_HANDS_ADDRESS` to the same PC. Each LLM call then waits its turn there
+by itself, even with `idle_hands` off, and is sent again if a pause cuts it off.
+Transcribing on the PC still takes a turn, which the job gives back before the
+LLM starts. `/settings show` and the Settings page say when this is in use.
 
-- The PC is only held while transcribing (with a Whisper server) and while the
+With a Whisper server in Docker on that PC, also set
+`IDLE_HANDS_CONTAINER=speaches` and tick that container in Idle Hands. It then
+runs only during a turn, so create it without `--restart unless-stopped`.
+
+- The PC is only held while transcribing (on the PC or a Whisper server) and while the
   LLM scores and picks clips. Downloading and making the Shorts happen on the
   server, so other jobs get the GPU meanwhile.
-- A job that's waiting says "Waiting for the PC" instead of its step. If it says
-  the helper isn't connected, start the helper. Cancelling works while it waits.
-- Idle Hands unloads the job's LLM model itself on a pause.
+- A job that's waiting says "Waiting for the PC" instead of its step, with the
+  reason if Idle Hands doesn't answer or refuses. Cancelling works while it waits.
+- The key is sent unencrypted, so use this on your own network only.
 
 ---
 

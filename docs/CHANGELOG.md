@@ -18,9 +18,14 @@
 - **Facecam box:** mark the camera by hand and make the Short again.
 - **GPU transcription:** set `WHISPER_URL` to a Whisper server on another
   machine. `/settings show` and the Settings page show it.
-- **Idle Hands:** with the `idle_hands` setting on and `idle_hands_helper.py`
-  running on the GPU machine, jobs use its GPU only during a turn and give way
-  when paused.
+- **Idle Hands:** with the `idle_hands` setting on, jobs use the PC's GPU only
+  during a turn and give way when paused. Set `IDLE_HANDS_ADDRESS` and
+  `IDLE_HANDS_KEY`.
+- **Idle Hands' Ollama address** works as `OLLAMA_HOST`: LLM calls wait their
+  turn there, however long it takes, and are asked again if they're cut off.
+- **Transcribing on the Windows PC without Docker:** with `whisper_on_pc` on,
+  Idle Hands runs faster-whisper on the PC's graphics card. The first job sets
+  it up there.
 - Docker keeps Whisper models and transcripts in `data/cache/`, so a rebuild
   doesn't lose them.
 

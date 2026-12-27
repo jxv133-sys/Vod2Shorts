@@ -28,6 +28,7 @@ except ImportError:
 from config import Config
 from pipeline.exceptions import TranscriptionError
 from pipeline.models import Segment, Transcript, WordTimestamp
+from pipeline.pc_whisper import transcribe_on_pc
 from pipeline.whisper_server import server_model, transcribe_on_server
 
 logger = logging.getLogger(__name__)
@@ -128,7 +129,8 @@ def _log_vad_removed(segments: list[Segment], audio_duration: float) -> None:
 def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcript:
     """Transcribe *wav_path* with the local Whisper model or ``whisper_url``.
 
-    With ``config.whisper_url`` set, only that server is used. Locally, prefers faster-whisper (CTranslate2) for speed. Falls back to
+    With ``config.whisper_on_pc`` or ``config.whisper_url`` set, only that is
+    used. Locally, prefers faster-whisper (CTranslate2) for speed. Falls back to
     openai-whisper if faster-whisper is not installed.
 
     The resulting :class:`Transcript` is serialized to
@@ -152,7 +154,10 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
     if not os.path.exists(wav_path):
         raise FileNotFoundError(f"WAV file not found: '{wav_path}'")
 
-    model = server_model(config.whisper_model) if config.whisper_url else config.whisper_model
+    if config.whisper_on_pc:
+        model = "pc/" + config.whisper_model
+    else:
+        model = server_model(config.whisper_model) if config.whisper_url else config.whisper_model
     logger.info("Transcriber starting — wav: %s, model: %s", wav_path, model)
     t0 = time.time()
 
@@ -178,7 +183,9 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
             # Non-fatal — fall through to normal transcription
             pass
 
-    if config.whisper_url:
+    if config.whisper_on_pc:
+        segments = transcribe_on_pc(config, wav_path, progress_callback)
+    elif config.whisper_url:
         segments = transcribe_on_server(config.whisper_url, model, config.language,
                                         wav_path, progress_callback)
     elif _FASTER_WHISPER_AVAILABLE:
