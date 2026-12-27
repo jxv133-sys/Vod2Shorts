@@ -21,7 +21,7 @@ Many paid features already have a local equivalent here:
 | AI moment detection (OpusClip, Vizard, Klap) | Text + audio + spike + emotion scoring, optional Ollama LLM pass |
 | Hook detection | `pipeline/hook_detector.py`, applied in the scorer when the LLM is enabled |
 | Generated title / description / hashtags | Ollama prompt returns TITLE, DESCRIPTION and TAGS per window |
-| Animated word-by-word captions | ASS renderer in `pipeline/animated_subtitle_renderer.py` |
+| Animated captions, pause cuts, zooms, cold open | `pipeline/edit_plan.py` and `pipeline/edit_renderer.py` |
 | 9:16 reframe with facecam layout (Klap, Eklipse) | `vertical_formatter.py` with facecam crop/overlay |
 | "Why this clip" explanation | `*_why_chosen.txt` reports |
 
@@ -72,20 +72,15 @@ for example, at 3 hours) and charge per minute or per clip.
      over a blurred, zoomed copy of itself. That fallback is an easy first
      step (FFmpeg `split` → `boxblur` → `overlay`).
 
-4. **Render once instead of three times**
-   - A vertical clip is currently encoded three times: extract, then
-     subtitle burn-in, then vertical formatting. Each pass uses
-     `ultrafast`/CRF 23.
-   - Build one filter graph (trim → crop/scale → subtitles) and encode once
-     at a better preset. That improves quality and saves time.
-   - Keep a stream-copy option for quick previews.
+4. **Render once instead of three times** — done: Shorts are made in one
+   encode from the source clip (`pipeline/edit_renderer.py`).
 
 5. **Editable captions before burn-in**
    - OpusClip and Submagic let users fix words and timing before export.
    - Whisper mistakes in names and game terms are the most common thing
      people want to fix.
-   - The mini-editor could load the clip's word timestamps, allow text
-     edits, and re-render.
+   - The Review page could show the clip's words, allow text edits, and make
+     the Short again.
 
 6. **Speaker diarization (optional)**
    - Tools such as [ClipsAI](https://github.com/ClipsAI/clipsai) use
@@ -167,11 +162,6 @@ Phase 1 and tasks 6–9.3 of Phase 2 are done. Open items, by task number in
     client.
   - Fine on a trusted LAN. Otherwise run it with `--host 127.0.0.1` or put
     it behind a reverse proxy with auth.
-- **The web UI's own link imports keep no cache**
-  - Jobs now persist across restarts (`data/vod2shorts.db`), and bot jobs
-    reuse downloads from `data/vod_cache/`.
-  - Link jobs started from the web UI still download fresh each time and
-    delete the file afterwards. They could share the bot's cache.
 - **Discord bot loose ends** (from the final review; none lose kept clips)
   - The "vertical rendering…" footer can stay stuck if rendering takes over
     ~20 minutes or the bot restarts meanwhile. The file is still made.
@@ -188,10 +178,6 @@ Phase 1 and tasks 6–9.3 of Phase 2 are done. Open items, by task number in
     higher quality can delete a file another job is reading if the file
     extension changes, and two preview requests for the same clip share a
     temp file name.
-- **Web UI review display**
-  - There's a "Kept" badge but no "Unreviewed" one; rank numbers skip
-    hidden (discarded) clips; "Download All" includes clips still in their
-    one-hour discard grace period.
 - **Bot API runs over plain HTTP**
   - Fine inside docker-compose's private network or on one machine. Across
     machines, put the web server behind HTTPS, since the API token is sent

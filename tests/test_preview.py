@@ -83,3 +83,17 @@ def test_preview_redone_when_existing_is_over_the_limit(tmp_path):
 
     assert out.stat().st_size <= 1_000_000
     assert _height(str(out))[1] == "h264"
+
+
+def test_vertical_preview_is_480_wide_and_refreshed(tmp_path):
+    import os
+    src, out = tmp_path / "v.mp4", str(tmp_path / "p.mp4")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc2=s=1080x1920:r=30:d=1", "-pix_fmt", "yuv420p", str(src)], check=True)
+    make_preview(str(src), 5_000_000, out)
+    size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of",
+                           "csv=p=0", out], capture_output=True, text=True).stdout.strip()
+    assert size.startswith("480,85")
+    os.utime(out, (1, 1))  # older than the clip: the Short was made again since
+    make_preview(str(src), 5_000_000, out)
+    assert os.path.getmtime(out) > 1

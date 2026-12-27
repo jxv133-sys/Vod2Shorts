@@ -12,6 +12,13 @@ def _default_llm_endpoint() -> str:
     return "http://localhost:11434/api/generate"
 
 
+
+def default_whisper_url() -> str:
+    """WHISPER_URL without a trailing /v1, or "" to transcribe on this machine."""
+    url = os.getenv("WHISPER_URL", "").strip().rstrip("/").removesuffix("/v1").rstrip("/")
+    return url if not url or "://" in url else f"http://{url}"
+
+
 @dataclass
 class Config:
     # Paths
@@ -20,6 +27,7 @@ class Config:
 
     # Whisper
     whisper_model: str = "base"      # Whisper model size: tiny/base/small/medium/large
+    whisper_url: str = field(default_factory=default_whisper_url)  # Whisper server on another machine; "" = local
     language: str = "auto"           # Transcription language: "auto" for detection, or e.g. "en", "es"
 
     # Scoring weights (must sum to 1.0 when LLM is enabled)
@@ -84,8 +92,9 @@ class Config:
 
     # Clip selection
     top_n_clips: int = 6             # Raised from 5
-    min_clip_duration: float = 30.0  # Raised from 20s — clips shorter than this feel too brief
-    max_clip_duration: float = 100.0  # Allow longer clips — can be trimmed in post
+    min_clip_duration: float = 15.0
+    max_clip_duration: float = 45.0
+    clip_hard_max: float = 60.0      # the LLM may stretch a cut to this if the story needs it
     max_expansion_gap: float = 15.0  # Stop expanding across silence gaps > this many seconds
     # Minimum seconds of content to capture *after* the seed segment (reaction tail).
     # Expansion always fills forward first to guarantee the reaction is included;
@@ -178,7 +187,9 @@ class Config:
     # LLM hook detection (Task 2.3)
     # When True and llm_enabled is True, run hook detection on the full transcript
     # before scoring and apply a multiplicative boost to text scores.
-    hook_detection_enabled: bool = True
+    # One LLM call per few transcript lines: hours on a long VOD with a large
+    # model. clip_picker judges each finished cut's opening instead.
+    hook_detection_enabled: bool = False
     # Maximum multiplicative boost from a hook: final = base * (1 + hook_boost_max * hook_score)
     # e.g. 0.4 means a perfect hook (score=1.0) boosts the text score by up to 40%.
     hook_boost_max: float = 0.4
@@ -286,6 +297,12 @@ class Config:
     facecam_min_area_fraction: float = 0.04
     # Maximum fraction of frame area (to exclude full-frame faces / gameplay region)
     facecam_max_area_fraction: float = 0.30
+
+    # Finished Shorts (pipeline/edit_plan.py, edit_renderer.py)
+    edit_style: str = "clean"        # "off" | "clean" | "hype"
+    short_preset: str = "veryfast"
+    short_crf: int = 20
+    sfx_dir: str = ""                # folder with your own whoosh.* / boom.*
 
     # Animated subtitle settings
     # Style: "bubble" | "popup" | "highlight" | "karaoke"

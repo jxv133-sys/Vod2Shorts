@@ -71,7 +71,7 @@ def test_clip_text_matches_spec_example():
             "reason": "High audio energy — loud or energetic moment"}
     text = clip_text(clip, 5)
     assert text.splitlines()[0] == "🎬 Clip 2 of 5 — 10:39 → 11:24 (45s) · score 0.81"
-    assert '"no way he hit that shot from across the map"' in text
+    assert "**no way he hit that shot from across the map**" in text
     assert "High audio energy" in text
 
 
@@ -86,13 +86,13 @@ def test_review_footer_states():
     assert review_footer({"review": "discarded"}) == \
         "❌ Discarded (files deleted in 1h — react ✅ to undo)"
     assert review_footer({"review": "kept", "vertical_status": "queued"}) == \
-        "✅ Kept · vertical rendering…"
+        "✅ Kept · making the Short…"
     assert review_footer({"review": "kept", "vertical_status": "running"}) == \
-        "✅ Kept · vertical rendering…"
+        "✅ Kept · making the Short…"
     assert review_footer({"review": "kept", "vertical_status": "done"}) == \
-        "✅ Kept · vertical ready"
+        "✅ Kept · Short ready"
     assert review_footer({"review": "kept", "vertical_status": "failed"}) == \
-        "✅ Kept · vertical failed"
+        "✅ Kept · making the Short failed"
     assert review_footer({"review": "kept", "vertical_status": "none"}) == "✅ Kept"
 
 
@@ -167,3 +167,9 @@ def test_settings_text_shows_endpoint():
     assert "Ollama endpoint: http://192.168.1.50:11434" in text
     unset = settings_text({"settings": {}, "descriptions": {}, "endpoints": {"ollama": ""}})
     assert "Ollama endpoint: not set (OLLAMA_HOST in .env)" in unset
+
+
+def test_settings_show_where_transcription_runs():
+    on = settings_text({"settings": {}, "endpoints": {"whisper": "http://gpu:8000"}})
+    assert "Transcription: http://gpu:8000" in on
+    assert "WHISPER_URL" in settings_text({"settings": {}, "endpoints": {"whisper": ""}})

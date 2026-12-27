@@ -33,7 +33,7 @@ except ImportError:
 from config import Config
 from pipeline.audio_extractor import extract_audio
 from pipeline.clip_extractor import extract_clips
-from pipeline.clip_selector import select_clips
+from pipeline.clip_picker import pick_clips
 from pipeline.exceptions import PipelineError
 from pipeline.report_generator import generate_report
 from pipeline.scorer import score_segments
@@ -127,11 +127,11 @@ def run_pipeline_thread(video_path: str, config: Config, msg_queue: queue.Queue)
             raise PipelineError("No segments to score. The video may have no audio content.")
 
         # Stage 4
-        stage_start("ClipSelector")
+        stage_start("ClipPicker")
         t0 = time.time()
         video_duration = _get_video_duration(video_path)
-        clips = select_clips(config, scored_segments, transcript, video_duration, video_path, wav_path)
-        stage_done("ClipSelector", time.time() - t0)
+        clips = pick_clips(config, scored_segments, transcript, video_duration, wav_path)
+        stage_done("ClipPicker", time.time() - t0)
 
         if not clips:
             raise PipelineError("No clips selected. Try lowering Top N or check the video.")

@@ -44,11 +44,12 @@ except ImportError:
 from config import Config
 from pipeline.audio_extractor import extract_audio
 from pipeline.clip_extractor import extract_clips
-from pipeline.clip_selector import select_clips
+from pipeline.clip_picker import Loudness, pick_clips, transcript_words
+from pipeline.edit_renderer import render_with_fallback
 from pipeline.exceptions import PipelineError, ShortsFormattingError
 from pipeline.report_generator import generate_report
 from pipeline.scorer import score_segments
-from pipeline.shorts_formatter import ShortsFormatter
+from pipeline.shorts_formatter import vertical_output_path
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
 from vod_cache import DownloadCancelled, make_progress_hook
@@ -223,8 +224,7 @@ def build_config(args: argparse.Namespace, work_dir: str) -> Config:
     cfg.language = args.language
     cfg.trim_silence = not args.no_trim_silence
     cfg.shorts_enabled = args.shorts
-    # Vertical versions are made from a caption-free copy of each clip
-    cfg.keep_clean_copy = args.shorts
+    cfg.edit_style = args.edit_style
     cfg.clip_tail_padding = args.clip_tail_padding
 
     # Creator profile handling
@@ -302,8 +302,8 @@ def run_pipeline(video_path: str, config: Config) -> tuple[list[str], list, list
 
     # Stage 4: Clip selection
     video_duration = _get_video_duration(video_path)
-    clips = _run_stage("ClipSelector", select_clips, config, scored_segments,
-                       transcript, video_duration, video_path, wav_path)
+    clips = _run_stage("ClipPicker", pick_clips, config, scored_segments,
+                       transcript, video_duration, wav_path)
 
     if not clips:
         raise PipelineError("No clips were selected. Try lowering --top-n or check the video.")
@@ -311,33 +311,31 @@ def run_pipeline(video_path: str, config: Config) -> tuple[list[str], list, list
     # Stage 5: Clip extraction
     clip_paths = _run_stage("ClipExtractor", extract_clips, config, clips, video_path)
 
-    # Stage 6: Subtitle generation
+    # Stage 6: Finished Shorts (opt-in), before the originals get captions burned in
+    shorts_paths: list[str] = []
+    if config.shorts_enabled:
+        words, loudness = transcript_words(transcript), Loudness.from_wav(wav_path)
+        for clip, clip_path in zip(clips, clip_paths):
+            out = vertical_output_path(clip_path)
+            print(f"[Editor] Editing clip #{clip.rank}...", flush=True)
+            try:
+                render_with_fallback(clip, words, loudness, video_path, out, config,
+                                     detect_from=clip_path)
+                shorts_paths.append(out)
+            except ShortsFormattingError as exc:
+                print(f"[Editor] Warning: clip #{clip.rank} couldn't be edited: {exc}", flush=True)
+
+    # Stage 7: Subtitle generation
     final_paths = _run_stage("SubtitleGenerator", generate_subtitles, config, clips,
                              transcript, clip_paths)
 
-    # Stage 7: Why-chosen reports
+    # Stage 8: Why-chosen reports
     print("[ReportGenerator] Writing selection reports...", flush=True)
     report_paths: list[str] = []
     for clip, clip_path in zip(clips, final_paths):
         report_path = generate_report(clip, scored_segments, transcript, clip_path, config)
         report_paths.append(report_path)
     print(f"[ReportGenerator] Done — {len(report_paths)} report(s) written", flush=True)
-
-    # Stage 8: Shorts formatting (opt-in)
-    shorts_paths: list[str] = []
-    if config.shorts_enabled:
-        shorts_formatter = ShortsFormatter()
-        try:
-            shorts_paths = _run_stage(
-                "ShortsFormatter",
-                shorts_formatter.format_clips,
-                config,
-                clips,
-                final_paths,
-                transcript,
-            )
-        except ShortsFormattingError as exc:
-            print(f"[ShortsFormatter] Warning: {exc}", flush=True)
 
     return final_paths, clips, shorts_paths
 
@@ -381,7 +379,9 @@ def main() -> None:
     parser.add_argument("--no-trim-silence", action="store_true",
                         help="Skip trimming leading/trailing silence from extracted clips")
     parser.add_argument("--shorts", action="store_true",
-                        help="Enable vertical shorts formatting (9:16 canvas, facecam detection, animated subtitles)")
+                        help="Also make finished 9:16 Shorts (facecam layout, cuts, captions, effects)")
+    parser.add_argument("--edit-style", default="clean", choices=["off", "clean", "hype"],
+                        help="How much editing the Shorts get (default: clean)")
     parser.add_argument("--clip-tail-padding", type=float, default=1.5,
                         help="Seconds of video to keep after the last word in a clip (default: 1.5)")
     parser.add_argument("--language", default="auto",

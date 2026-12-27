@@ -15,6 +15,8 @@ from types import ModuleType
 from flask import Blueprint, jsonify, request, send_file
 
 import vod_cache
+from config import default_whisper_url
+from clip_text import text_fields
 from pipeline.exceptions import PipelineError
 from preview import PreviewTooLarge, make_preview
 from settings_schema import SETTING_CHOICES, SETTING_DESCRIPTIONS, validate_setting
@@ -70,6 +72,56 @@ def _float(value, default: float = 0.0) -> float:
         return default
 
 
+def _ollama_endpoint() -> str:
+    """OLLAMA_HOST as configured on the server, without /api/generate ("" if unset)."""
+    host = os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
+    if host.endswith("/api/generate"):
+        host = host[: -len("/api/generate")]
+    return host
+
+
+def cached_vods(server: ModuleType) -> list[dict]:
+    if server._store is None:
+        return []
+    return vod_cache.list_cached(str(server.DATA_DIR / "vod_cache"), server._store)
+
+
+def add_settings_routes(bp: Blueprint, server: ModuleType) -> None:
+    """GET/PATCH /settings and GET /cache: the same for the bot and the web GUI."""
+
+    def _settings_view(settings: dict) -> dict:
+        return {"settings": settings, "descriptions": SETTING_DESCRIPTIONS,
+                "choices": SETTING_CHOICES, "endpoints": {"ollama": _ollama_endpoint(),
+                                                         "whisper": default_whisper_url()}}
+
+    @bp.get("/settings")
+    def get_settings():
+        return jsonify(_settings_view(server._current_settings()))
+
+    @bp.patch("/settings")
+    def patch_settings():
+        if server._store is None:
+            return _error("The server has no data directory", 503)
+        changes = request.get_json(silent=True)
+        if not isinstance(changes, dict) or not changes:
+            return _error("Send at least one setting to change", 400)
+        try:
+            settings = server._store.update_settings(changes)
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        return jsonify(_settings_view(settings))
+
+    @bp.get("/cache")
+    def cache():
+        days = int(server._current_settings().get("cache_days", 10))
+        out = [{
+            "key": e["key"], "title": e["title"], "url": e["url"],
+            "size_bytes": e["size_bytes"], "downloaded_at": e["downloaded_at"],
+            "expires_at": e["downloaded_at"] + days * 86400,
+        } for e in cached_vods(server)]
+        return jsonify({"entries": out, "total_bytes": sum(e["size_bytes"] for e in out)})
+
+
 def create_bot_blueprint(server: ModuleType) -> Blueprint:
     bp = Blueprint("bot_api", __name__, url_prefix="/api/bot")
     JobStatus = server.JobStatus
@@ -103,17 +155,17 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
                 return i
         return 0
 
-    def _clip_view(clip: dict) -> dict:
+    def _clip_view(clip: dict, video_title: str = "") -> dict:
         start, end = _float(clip.get("start")), _float(clip.get("end"))
         return {
             "clip_id": clip.get("clip_id", ""),
             "rank": clip.get("rank", 0),
             "start": start,
             "end": end,
-            "duration": round(end - start, 2),
+            "duration": _float(clip.get("short_duration")) or round(end - start, 2),
             "score": _float(clip.get("score")),
-            "title": clip.get("title", ""),
-            "reason": _read_reason(clip),
+            **text_fields(clip, video_title),
+            "reason": clip.get("reason") or _read_reason(clip),
             "review": clip.get("review", "unreviewed"),
             "vertical_status": clip.get("vertical_status", "none"),
             "discord_message_id": clip.get("discord_message_id", ""),
@@ -130,7 +182,7 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
             "queue_position": _queue_position(job),
             "created_at": job.created_at,
             "finished_at": job.finished_at,
-            "clips": [_clip_view(c) for c in job.result_clips],
+            "clips": [_clip_view(c, job.video_title) for c in job.result_clips],
             "clips_posted": job.clips_posted,
             "discord_channel_id": job.discord_channel_id,
             "discord_status_message_id": job.discord_status_message_id,
@@ -159,7 +211,7 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
             return _error("Send a link, or pick an already-downloaded VOD with cached", 400)
         cached = None
         if cached_key:
-            cached = next((e for e in _cached_vods() if e["key"] == cached_key), None)
+            cached = next((e for e in cached_vods(server) if e["key"] == cached_key), None)
             if cached is None:
                 return _error("That VOD isn't downloaded any more — pick another or send the link",
                               400)
@@ -264,10 +316,14 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
         if found is None:
             return _error("Clip not found", 404)
         _job, clip = found
+        # Review the finished Short: it is what gets posted
         path = clip.get("path") or ""
+        short = clip.get("vertical_path") or ""
+        if clip.get("vertical_status") == "done" and os.path.isfile(short):
+            path = short
         if not os.path.isfile(path):
             return _error("That clip's file is gone", 404)
-        out_path = os.path.splitext(path)[0] + "_preview.mp4"
+        out_path = os.path.splitext(clip["path"])[0] + "_preview.mp4"
         try:
             make_preview(path, max_bytes, out_path)
         except PreviewTooLarge as exc:
@@ -308,12 +364,70 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
             if job.source != "discord" or job.status != JobStatus.DONE:
                 continue
             for clip in job.result_clips:
-                if clip.get("discord_message_id"):
+                # A review made in the GUI is newer than the reactions
+                if clip.get("discord_message_id") and clip.get("reviewed_by") != "gui":
                     out.append({"clip_id": clip.get("clip_id", ""), "job_id": job.job_id,
                                 "message_id": clip["discord_message_id"],
                                 "channel_id": job.discord_channel_id,
                                 "review": clip.get("review", "unreviewed")})
         return jsonify({"clips": out})
+
+    def _clip_or_404(clip_id):
+        found = server._find_clip(clip_id)
+        return found, (None if found else _error("Clip not found", 404))
+
+    @bp.get("/clips/all")
+    def all_clips():
+        """Every clip, newest VOD first, for the clip: suggestions."""
+        out = []
+        for job in sorted(server._all_jobs(), key=lambda j: -j.created_at):
+            for clip in job.result_clips:
+                if clip.get("review") != "discarded":
+                    out.append({**_clip_view(clip, job.video_title), "job_id": job.job_id,
+                                "video_title": job.video_title,
+                                "thread_id": job.discord_channel_id})
+        return jsonify({"clips": out})
+
+    @bp.get("/clips/<clip_id>")
+    def one_clip(clip_id):
+        found, err = _clip_or_404(clip_id)
+        return err or jsonify({**_clip_view(found[1], found[0].video_title),
+                               "total": len(found[0].result_clips)})
+
+    @bp.patch("/clips/<clip_id>")
+    def edit_clip(clip_id):
+        try:
+            job, clip = server.set_clip_text(clip_id, _body())
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except KeyError:
+            return _error("Clip not found", 404)
+        return jsonify(_clip_view(clip, job.video_title))
+
+    @bp.get("/clips/changed")
+    def changed_clips():
+        """Posted clips whose message is out of date (edited or reviewed in the GUI)."""
+        out = []
+        for job in server._all_jobs():
+            for clip in job.result_clips:
+                if clip.get("discord_sync") and clip.get("discord_message_id"):
+                    out.append({**_clip_view(clip, job.video_title), "sync": clip["discord_sync"],
+                                "total": len(job.result_clips),
+                                "channel_id": job.discord_channel_id})
+        return jsonify({"clips": out})
+
+    @bp.post("/clips/<clip_id>/synced")
+    def synced(clip_id):
+        found, err = _clip_or_404(clip_id)
+        if err:
+            return err
+        job, clip = found
+        with server._review_lock:
+            # A change made while the message was being edited stays pending
+            if clip.get("discord_sync") == str(_body().get("sync") or ""):
+                clip["discord_sync"] = ""
+        server._persist(job)
+        return jsonify({"clip_id": clip_id})
 
     @bp.get("/messages/<message_id>")
     def by_message(message_id):
@@ -326,47 +440,5 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
 
     # -- settings and cache ----------------------------------------------------
 
-    def _ollama_endpoint() -> str:
-        """OLLAMA_HOST as configured on the server, without /api/generate ("" if unset)."""
-        host = os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
-        if host.endswith("/api/generate"):
-            host = host[: -len("/api/generate")]
-        return host
-
-    def _cached_vods() -> list[dict]:
-        if server._store is None:
-            return []
-        return vod_cache.list_cached(str(server.DATA_DIR / "vod_cache"), server._store)
-
-    def _settings_view(settings: dict) -> dict:
-        return {"settings": settings, "descriptions": SETTING_DESCRIPTIONS,
-                "choices": SETTING_CHOICES, "endpoints": {"ollama": _ollama_endpoint()}}
-
-    @bp.get("/settings")
-    def get_settings():
-        return jsonify(_settings_view(server._current_settings()))
-
-    @bp.patch("/settings")
-    def patch_settings():
-        if server._store is None:
-            return _error("The server has no data directory", 503)
-        changes = _body()
-        if not changes:
-            return _error("Send at least one setting to change", 400)
-        try:
-            settings = server._store.update_settings(changes)
-        except ValueError as exc:
-            return _error(str(exc), 400)
-        return jsonify(_settings_view(settings))
-
-    @bp.get("/cache")
-    def cache():
-        days = int(server._current_settings().get("cache_days", 10))
-        out = [{
-            "key": e["key"], "title": e["title"], "url": e["url"],
-            "size_bytes": e["size_bytes"], "downloaded_at": e["downloaded_at"],
-            "expires_at": e["downloaded_at"] + days * 86400,
-        } for e in _cached_vods()]
-        return jsonify({"entries": out, "total_bytes": sum(e["size_bytes"] for e in out)})
-
+    add_settings_routes(bp, server)
     return bp

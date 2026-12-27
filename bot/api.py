@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 
@@ -104,6 +105,22 @@ class ApiClient:
     async def posted_clips(self) -> list[dict]:
         """``[{clip_id, job_id, message_id, channel_id, review}]`` for posted clips."""
         return (await self._call("GET", "/clips", params={"posted": "1"}))[1]["clips"]
+
+    async def all_clips(self) -> list[dict]:
+        return (await self._call("GET", "/clips/all"))[1]["clips"]
+
+    async def get_clip(self, clip_id: str) -> dict:
+        return (await self._call("GET", f"/clips/{quote(clip_id, safe='')}"))[1]
+
+    async def edit_clip(self, clip_id: str, changes: dict) -> dict:
+        return (await self._call("PATCH", f"/clips/{quote(clip_id, safe='')}", json=changes))[1]
+
+    async def changed_clips(self) -> list[dict]:
+        """Posted clips whose Discord message no longer matches the clip."""
+        return (await self._call("GET", "/clips/changed"))[1]["clips"]
+
+    async def mark_synced(self, clip_id: str, sync: str) -> None:
+        await self._call("POST", f"/clips/{clip_id}/synced", json={"sync": sync})
 
     async def clip_for_message(self, message_id: str) -> dict | None:
         status, body = await self._call("GET", f"/messages/{message_id}", allow=(404,))

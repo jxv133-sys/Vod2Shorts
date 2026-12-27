@@ -28,6 +28,7 @@ except ImportError:
 from config import Config
 from pipeline.exceptions import TranscriptionError
 from pipeline.models import Segment, Transcript, WordTimestamp
+from pipeline.whisper_server import server_model, transcribe_on_server
 
 logger = logging.getLogger(__name__)
 
@@ -125,9 +126,9 @@ def _log_vad_removed(segments: list[Segment], audio_duration: float) -> None:
 
 
 def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcript:
-    """Transcribe *wav_path* using the local Whisper model.
+    """Transcribe *wav_path* with the local Whisper model or ``whisper_url``.
 
-    Prefers faster-whisper (CTranslate2) for speed. Falls back to
+    With ``config.whisper_url`` set, only that server is used. Locally, prefers faster-whisper (CTranslate2) for speed. Falls back to
     openai-whisper if faster-whisper is not installed.
 
     The resulting :class:`Transcript` is serialized to
@@ -151,7 +152,8 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
     if not os.path.exists(wav_path):
         raise FileNotFoundError(f"WAV file not found: '{wav_path}'")
 
-    logger.info("Transcriber starting — wav: %s, model: %s", wav_path, config.whisper_model)
+    model = server_model(config.whisper_model) if config.whisper_url else config.whisper_model
+    logger.info("Transcriber starting — wav: %s, model: %s", wav_path, model)
     t0 = time.time()
 
     # ------------------------------------------------------------------
@@ -160,7 +162,7 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
     cache_key: str | None = None
     if config.use_cache:
         try:
-            cache_key = _compute_cache_key(wav_path, config.whisper_model, config.language)
+            cache_key = _compute_cache_key(wav_path, model, config.language)
             cached_file = _cache_path(config.cache_dir, cache_key)
             if os.path.exists(cached_file):
                 with open(cached_file, encoding="utf-8") as fh:
@@ -176,7 +178,10 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
             # Non-fatal — fall through to normal transcription
             pass
 
-    if _FASTER_WHISPER_AVAILABLE:
+    if config.whisper_url:
+        segments = transcribe_on_server(config.whisper_url, model, config.language,
+                                        wav_path, progress_callback)
+    elif _FASTER_WHISPER_AVAILABLE:
         segments = _transcribe_faster_whisper(config, wav_path, progress_callback)
     else:
         segments = _transcribe_openai_whisper(config, wav_path, progress_callback)

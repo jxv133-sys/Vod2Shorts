@@ -103,9 +103,16 @@ def generate_report(
         if seed_scored.llm_score > 0.0:
             lines.append(f"  LLM Rating:     {_score_bar(seed_scored.llm_score)}")
         lines.append("")
+        if clip.judgement:
+            j = clip.judgement
+            lines += [f"  Hook {j.hook}/10 · Standalone {j.standalone}/10 · "
+                      f"Payoff {j.payoff}/10 · Ending {j.ending}/10", f"  {j.reason}", ""]
 
         # YouTube Shorts metadata (only present when LLM was enabled)
-        meta: LLMMetadata | None = seed_scored.llm_metadata
+        # The judge saw this exact cut, so its text beats the scorer's guess
+        meta: LLMMetadata | None = (
+            LLMMetadata(clip.judgement.title, clip.judgement.description, clip.judgement.hashtags)
+            if clip.judgement else seed_scored.llm_metadata)
         if meta and meta.title:
             lines.append("YOUTUBE SHORTS METADATA")
             lines.append("-" * 60)

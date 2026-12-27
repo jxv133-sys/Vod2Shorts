@@ -1,17 +1,27 @@
 # Video Highlight Generator
 
-A local, self-hosted pipeline that automatically finds the best moments in a video and exports them as short highlight clips with burned-in subtitles. Runs entirely offline — no cloud services, no paid APIs.
+A self-hosted pipeline that finds the best moments in long videos and turns them into edited 9:16 Shorts, with a title, description and hashtags ready to paste. Paste a list of VOD links in the web page or in Discord, review what comes back, and download a folder per clip. No paid APIs.
 
 ## How it works
 
 1. **Audio extraction** — FFmpeg extracts a mono 16kHz WAV from the input video
 2. **Transcription** — faster-whisper (CTranslate2) transcribes speech with timestamps
-3. **Scoring** — each segment is scored on text (keywords, phrases, punctuation), audio energy and volume spikes, vocal emotion (librosa), and optionally a local LLM via Ollama (which also enables hook detection)
-4. **Clip selection** — the best moments are expanded to 30–100s clips (configurable), snapped to natural pauses, spaced apart and de-overlapped
-5. **Clip extraction** — FFmpeg cuts each clip (re-encoded with libx264 for frame-accurate cuts); silent lead-in/tail is trimmed from the clip window before encoding
-6. **Subtitles** — an SRT is written per clip and burned in with FFmpeg's `subtitles` filter
+3. **Scoring** — each segment is scored on text (keywords, phrases, punctuation), audio energy and volume spikes, and vocal emotion (librosa)
+4. **Picking** — candidates start and end on whole sentences around a loud or high-scoring moment. With an LLM on, it judges each candidate on hook, payoff and whether it makes sense alone, and writes the title, description and hashtags
+5. **Cutting** — FFmpeg cuts each clip from the source with frame-accurate cuts
+6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out, a cold open that teases the best line, zooms on the peak, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
 7. **Reports** — a `_why_chosen.txt` file is written alongside each clip explaining the selection
-8. **Shorts (optional)** — `--shorts` reformats clips to 9:16 with facecam detection and animated word-by-word captions
+
+### Editing styles
+
+| `edit_style` | What it does |
+|--------------|--------------|
+| `off` | 9:16 layout and captions only, no cuts or effects |
+| `clean` (default) | Pause cuts, cold open, zooms on the peak, a quiet whoosh |
+| `hype` | Everything in `clean`, plus shake and a bass boom on the peak |
+
+To use your own sounds, put `whoosh.wav` and `boom.wav` (or `.mp3`) in
+`data/sfx/`.
 
 ## Requirements
 
@@ -70,7 +80,8 @@ python3 main.py input.mp4
 | `--keywords` | built-in list | Space-separated words that boost segment scores |
 | `--llm` | off | Enable LLM scoring via an Ollama server |
 | `--llm-model` | `llama3` | Ollama model name |
-| `--shorts` | off | Also produce 9:16 vertical versions with animated captions |
+| `--shorts` | off | Also make an edited 9:16 Short from each clip |
+| `--edit-style` | `clean` | How `--shorts` edits: `off`, `clean` or `hype` |
 | `--url` | — | Download a YouTube video with yt-dlp and clip it |
 
 See [CLI_CHEATSHEET.md](CLI_CHEATSHEET.md) for every flag.
@@ -123,8 +134,8 @@ For highlight detection, `base` or `small` is usually the best tradeoff.
 
 ## Optional: LLM scoring
 
-With an [Ollama](https://ollama.com) server you can add a 1–10
-clip-worthiness rating per segment. Ollama isn't part of this project: point
+With an [Ollama](https://ollama.com) server, an LLM chooses between the
+candidate clips and writes their text. Ollama isn't part of this project: point
 it at your server with `OLLAMA_HOST` (see [LLM scoring server](#llm-scoring-server)).
 
 ```bash
@@ -138,7 +149,6 @@ python3 main.py video.mp4 --llm --llm-model llama3.2:1b
 
 - Transcription speed depends on CPU — a 10-minute video takes ~3-5 minutes on Apple Silicon with the `base` model (faster-whisper with int8 quantization)
 - Subtitle font uses system fonts (Helvetica/Arial on macOS); falls back to a basic font if none found
-- Clips are re-encoded at each stage (extract, subtitles, vertical) with the fast `ultrafast`/CRF 23 settings, which costs some quality; see [docs/ROADMAP.md](docs/ROADMAP.md)
 - Transcripts are cached in `~/.cache/local-clipper`, keyed by the audio content, Whisper model and language — re-running the same video skips transcription (`--no-cache` forces a fresh run)
 
 ---
@@ -153,18 +163,35 @@ python3 web_server.py
 
 Then open **http://localhost:6800** in your browser.
 
-Features:
-- Drag-and-drop video upload
-- Options panel (Whisper model, top N, keywords, LLM toggle)
-- Live progress log streamed in real time
-- Results panel with download links and inline "why chosen" reports
-- Job queue — submit multiple videos and track each job's status. Jobs run one at a time by default (`--max-concurrent-jobs N` to change); queued jobs wait for a free slot
-- Each job writes to its own folder, `<output-dir>/<video name>_<job id>/`, so runs never overwrite each other
-- Uploaded videos are deleted when the job finishes (`--no-cleanup-uploads` to keep them)
+It has four pages:
 
-Job history is saved in `data/vod2shorts.db` (`--data-dir` to move it), so the job list survives a restart. A job that was running when the server stopped shows as failed.
+- **New batch:** paste any number of links (one per line), add video files, or
+  pick VODs that are already downloaded, then start them all at once. They run
+  one at a time by default (`--max-concurrent-jobs N` to change). A link that
+  fails doesn't stop the others, and has a Retry button.
+- **Review:** watch each Short, fix its title, description and hashtags, and
+  keep or discard it. Keys: `K` keep, `D` discard, arrows to move, Space to
+  play. A discarded clip's files are deleted after an hour; Undo works until
+  then. Under **More** you can mark where the facecam is, make the Short again,
+  or download the original clip.
+- **Ready:** the kept clips. Download all of them, or the ones you select, as a
+  zip with a folder per clip:
 
-Link imports download inside the job, with progress in the log, so long downloads no longer time out the browser.
+  ```
+  Shorts 2026-12-27.zip
+  └── He actually hit that/
+      ├── short.mp4
+      └── upload.txt      # title, description and hashtags to paste
+  ```
+
+  Then mark them as uploaded to clear the list.
+- **Settings:** the same saved settings the Discord bot uses, plus advanced
+  scoring options kept in your browser.
+
+Edits made here show up on the bot's messages in Discord, and the other way
+round.
+
+Job history is saved in `data/vod2shorts.db` (`--data-dir` to move it), so it survives a restart. A job that was running when the server stopped shows as failed. Each job writes to its own folder, `<output-dir>/<video name>_<job id>/`. Uploaded videos are deleted when the job finishes (`--no-cleanup-uploads` to keep them); downloaded VODs are kept for `cache_days`.
 
 ---
 
@@ -178,16 +205,17 @@ previews (Discord limits upload size).
 ### How it works
 
 1. `/clip link:<url>` posts a status message and starts a thread for the job.
+   Paste up to 10 links, separated by spaces, to queue them all.
    The status message updates live: download %, each pipeline stage, queue
    position, elapsed time.
 2. When the job is done, each clip is posted in the thread in rank order with
    a preview (H.264, at most 480p, sized to fit the server's upload limit),
    its time range, score, title and why it was picked. A clip too long for
-   the limit is posted as text, still with ✅ / ❌.
+   the limit is posted as text, still with ✅ / ❌. Use `/edit` or `/tags`
+   to fix its text.
 3. React to review:
-   - ✅ **keep**: the clip is kept and a 9:16 vertical version is rendered
-     automatically (`vertical_on_keep`). Kept clips are never deleted
-     automatically. Download them from the web UI.
+   - ✅ **keep**: the clip moves to **Ready** in the web UI, where you
+     download it. Kept clips are never deleted automatically.
    - ❌ **discard**: the clip's files are deleted an hour later. React ✅
      within the hour to undo.
    - If people disagree, ✅ wins. Your own latest reaction replaces your
@@ -206,8 +234,10 @@ playlists and Twitch clips are refused with a reason.
 
 | Command | What it does |
 |---------|--------------|
-| `/clip link: [clips] [quality] [llm]` | Start a job; the options override the settings for this run |
+| `/clip link: [clips] [quality] [llm]` | Start a job per link (up to 10); the options override the settings for this run |
 | `/clip cached: [clips] [quality] [llm]` | Start a job from a VOD that's already downloaded (pick it from the list), with no download |
+| `/edit clip:` | Edit a clip's title, description and hashtags in a form |
+| `/tags add clip: tags:` / `/tags remove clip: tags:` | Add or remove hashtags |
 | `/jobs` | Running and queued jobs |
 | `/cancel job:` | Cancel a job (autocompletes) |
 | `/settings show` | Every setting and what it does |
@@ -216,9 +246,8 @@ playlists and Twitch clips are refused with a reason.
 
 Settings: `top_n` (clips per VOD, 1–20), `whisper_model`, `language`
 (`auto` or a 2-letter code), `llm_enabled`, `llm_model`,
-`download_quality` (360/480/720/1080), `vertical_on_keep`, `cache_days`
-(1–60). They are stored on the server and apply to new bot jobs; the web UI
-keeps its own options panel.
+`download_quality` (360/480/720/1080), `edit_style` (`off`, `clean`, `hype`),
+`cache_days` (1–60). They are stored on the server and shared with the web UI.
 
 ### Setting it up
 
@@ -321,8 +350,9 @@ elsewhere; this project doesn't install or run Ollama.
 - The Ollama server must listen on the network (`OLLAMA_HOST=0.0.0.0` in its
   own environment), not only on its localhost.
 
-The pipeline asks the model to rate short text segments 1–10, so a small,
-fast model is enough:
+The model judges whole candidate clips and writes the titles, so a bigger
+model gives clearly better picks. Use the largest one your GPU runs well (a
+27B model works); the small ones below run without a GPU:
 
 | Model | RAM | Speed | Best for |
 |-------|-----|-------|----------|
@@ -331,6 +361,32 @@ fast model is enough:
 | `llama3.2:3b` | ~3GB | Moderate | Better accuracy |
 | `phi3.5` | ~3GB | Moderate | Very good instruction following |
 | `llama3.1:8b` | ~5GB | Slower | Highest quality |
+
+---
+
+## GPU transcription
+
+Transcribing on the app's CPU is slow. If you have a machine with an NVIDIA
+GPU, run a Whisper server there. [Speaches](https://github.com/speaches-ai/speaches)
+works out of the box:
+
+```bash
+docker run -d --name speaches --restart unless-stopped --gpus=all -p 8000:8000 \
+  -v hf-hub-cache:/home/ubuntu/.cache/huggingface/hub \
+  ghcr.io/speaches-ai/speaches:latest-cuda
+```
+
+Then set `WHISPER_URL=http://YOUR_GPU_MACHINE:8000` in `.env` and run
+`docker compose up -d`.
+
+- `whisper_model` still picks the size, so try `large`: it gives the best
+  captions. The server downloads a model the first time it's used.
+- The GPU has to fit Whisper next to your LLM. Both unload when they're idle
+  for a few minutes, but if Whisper runs out of memory, pick a smaller size.
+- If the server is off, jobs fail and say so; they never switch to the CPU.
+- Other servers with the OpenAI-style API work if they return word timestamps.
+  Set `WHISPER_SERVER_MODEL` to their model name.
+- `/settings show` and the Settings page show which one is in use.
 
 ---
 

@@ -88,6 +88,29 @@ class Clip:
     rank: int                 # 1-based rank by score
     segment_indices: list[int]  # indices into transcript.segments
     is_audio_spike: bool = False  # True if this clip was selected purely for audio spikes (bypassed LLM)
+    peak: float | None = None  # when the moment itself happens, source seconds
+    judgement: "ClipJudgement | None" = None  # the LLM's verdict on this exact cut
+
+
+@dataclass
+class ClipJudgement:
+    """The LLM's scores (1-10) and proposed text for one finished cut."""
+    hook: int
+    standalone: int
+    payoff: int
+    ending: int
+    reason: str = ""
+    title: str = ""
+    description: str = ""
+    hashtags: list[str] = field(default_factory=list)
+    hook_caption: str = ""
+    key_words: list[str] = field(default_factory=list)
+
+    @property
+    def score(self) -> float:
+        """One 0-1 number; the opening counts most."""
+        return (0.35 * self.hook + 0.25 * self.standalone
+                + 0.25 * self.payoff + 0.15 * self.ending) / 10.0
 
 
 @dataclass

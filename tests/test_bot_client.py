@@ -14,7 +14,7 @@ CFG = BotConfig(token="t", guild_id=1234, api_url="http://app:6800", api_token="
 def test_build_client_registers_commands_for_guild_only():
     client = build_client(CFG)
     guild_cmds = client.tree.get_commands(guild=discord.Object(CFG.guild_id))
-    assert sorted(c.name for c in guild_cmds) == ["cache", "cancel", "clip", "jobs", "settings"]
+    assert sorted(c.name for c in guild_cmds) == ["cache", "cancel", "clip", "edit", "jobs", "settings", "tags"]
     assert client.tree.get_commands() == []
 
     settings = next(c for c in guild_cmds if c.name == "settings")
@@ -217,7 +217,7 @@ def test_switching_from_discard_to_keep(monkeypatch):
 
     assert ("review", "c1", "kept") in client.api.calls
     assert message.removed == [("❌", 7)]
-    assert message.content.endswith("✅ Kept · vertical rendering…")
+    assert message.content.endswith("✅ Kept · making the Short…")
     assert watched  # footer updates once the vertical is ready
 
 
@@ -284,7 +284,7 @@ def test_reconcile_applies_reactions_made_while_away(monkeypatch):
                                                      FakeReaction("❌", [])], "unreviewed")
     asyncio.run(client.reconcile_reviews())
     assert ("review", "c1", "kept") in client.api.calls
-    assert message.content.endswith("✅ Kept · vertical rendering…")
+    assert message.content.endswith("✅ Kept · making the Short…")
 
 
 def test_reconcile_leaves_matching_reviews_alone(monkeypatch):
@@ -442,3 +442,173 @@ def test_cached_autocomplete_lists_downloaded_vods():
     interaction, _ = _interaction()
     choices = asyncio.run(command._params["cached"].autocomplete(interaction, "big"))
     assert [(c.name, c.value) for c in choices] == [("Big Stream (3.0 GB)", "youtube_abc")]
+
+
+# ---------------------------------------------------------------------------
+# Several links, /edit, /tags and message syncing
+# ---------------------------------------------------------------------------
+
+class EditApi(FakeApi):
+    """Holds one posted clip and marks it changed on every edit, like the server."""
+
+    def __init__(self, message_id="5", **kw):
+        super().__init__()
+        self.clip = _clip(1, title="Old", description="", hashtags=["#a", "#B"], total=2,
+                          discord_message_id=message_id, channel_id="6", **kw)
+        self.pending = []
+
+    async def get_clip(self, clip_id):
+        if clip_id != "c1":
+            raise client_mod.ApiError(404, "Clip not found")
+        return dict(self.clip)
+
+    async def edit_clip(self, clip_id, changes):
+        self.calls.append(("edit", clip_id, changes))
+        self.clip.update(changes)
+        self.pending = [{**self.clip, "sync": "s1"}]
+        return dict(self.clip)
+
+    async def changed_clips(self):
+        return self.pending
+
+    async def mark_synced(self, clip_id, sync):
+        self.calls.append(("synced", clip_id, sync))
+        self.pending = []
+
+
+def _editing(monkeypatch, content="old text\nfooter"):
+    client = build_client(CFG)
+    client.api = EditApi()
+    message = FakeMessage(content)
+    monkeypatch.setattr(client, "get_partial_messageable", lambda cid: FakeChannel(message))
+    return client, message
+
+
+def test_clip_takes_several_links_and_one_bad_one_does_not_stop_the_rest(monkeypatch):
+    client = build_client(CFG)
+    started = []
+
+    class Api(FakeApi):
+        async def create_job(self, url, channel_id, overrides, cached=None):
+            if "bad" in url:
+                raise client_mod.ApiError(400, "That's a playlist " + "x" * 3000)
+            return url
+
+        async def set_job_discord(self, job_id, channel_id, status_message_id):
+            pass
+    client.api = Api()
+    monkeypatch.setattr(client, "start_following", lambda job_id, t: started.append(job_id))
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "clip").callback(
+        interaction, "https://y.be/1 https://bad/2  https://y.be/3, https://y.be/1"))
+    assert started == ["https://y.be/1", "https://y.be/3"]
+    text = log[-1][1]
+    assert "playlist" in text and "https://y.be/3" in text and len(text) <= 2000
+    assert len(interaction.channel.sent) == 2  # a status message each
+
+
+def test_clip_refuses_too_many_links():
+    client = build_client(CFG)
+    client.api = FakeApi()
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "clip").callback(
+        interaction, " ".join(f"https://y.be/{i}" for i in range(11))))
+    assert "11 links" in log[-1][1] and "10" in log[-1][1]
+
+
+def test_edit_opens_a_filled_form_and_saves_it(monkeypatch):
+    client, message = _editing(monkeypatch)
+    forms = []
+
+    async def go():
+        interaction, log = _interaction()
+
+        async def send_modal(modal):
+            forms.append(modal)
+        interaction.response.send_modal = send_modal
+        await _command(client, "edit").callback(interaction, "c1")
+        form = forms[0]
+        assert form.title_input.default == "Old" and form.hashtags_input.default == "#a #B"
+        form.title_input._value, form.description_input._value = "New", "Text"
+        form.hashtags_input._value = "#x"
+        await form.on_submit(interaction)
+        return log
+    log = asyncio.run(go())
+    assert ("edit", "c1", {"title": "New", "description": "Text", "hashtags": "#x"}) in client.api.calls
+    assert "New" in log[-1][1]
+    assert "**New**" in message.content and message.content.endswith("✅ keep · ❌ discard")
+    assert client.api.calls[-1] == ("synced", "c1", "s1")
+
+
+def test_edit_unknown_clip():
+    client = build_client(CFG)
+    client.api = EditApi()
+    interaction, log = _interaction()
+    asyncio.run(_command(client, "edit").callback(interaction, "typed by hand"))
+    assert "pick one from the list" in log[-1][1]
+
+
+@pytest.mark.parametrize("name,tags,expected", [
+    ("add", "#A new thing", ["#a", "#B", "#new", "#thing"]), ("remove", "b", ["#a"])])
+def test_tags(monkeypatch, name, tags, expected):
+    client, _ = _editing(monkeypatch)
+    group = _command(client, "tags")
+    command = next(c for c in group.commands if c.name == name)
+    interaction, log = _interaction()
+    asyncio.run(command.callback(interaction, "c1", tags))
+    assert ("edit", "c1", {"hashtags": expected}) in client.api.calls
+    assert " ".join(expected) in log[-1][1]
+
+
+@pytest.mark.parametrize("name,tags,says", [
+    ("add", " ".join(f"t{i}" for i in range(14)), "16 hashtags"), ("add", "!!", "at least one"),
+    ("remove", "zzz", "doesn't have")])
+def test_tags_refusals_change_nothing(monkeypatch, name, tags, says):
+    client, _ = _editing(monkeypatch)
+    command = next(c for c in _command(client, "tags").commands if c.name == name)
+    interaction, log = _interaction()
+    asyncio.run(command.callback(interaction, "c1", tags))
+    assert says in log[-1][1] and client.api.calls == []
+
+
+def test_clip_suggestions_stay_inside_a_vods_thread():
+    client = build_client(CFG)
+
+    class Api(FakeApi):
+        async def all_clips(self):
+            return [_clip(1, title="Ace", thread_id="70", video_title="VOD A"),
+                    _clip(2, title="Fail", thread_id="71", video_title="VOD B")]
+    client.api = Api()
+    complete = _command(client, "edit")._params["clip"].autocomplete
+    inside = SimpleNamespace(channel_id=71)
+    outside = SimpleNamespace(channel_id=1)
+    assert [c.value for c in asyncio.run(complete(inside, ""))] == ["c2"]
+    assert [c.name for c in asyncio.run(complete(outside, "vod a"))] == ["#1 Ace — VOD A"]
+
+
+def test_sync_keeps_the_no_preview_note_and_fits_in_a_message(monkeypatch):
+    client, message = _editing(monkeypatch, f"x\n{NO_PREVIEW}\nfooter")
+    client.api.pending = [{**client.api.clip, "sync": "s2", "description": "d" * 4000,
+                           "review": "kept", "vertical_status": "done"}]
+    asyncio.run(client.sync_messages())
+    assert NO_PREVIEW in message.content and len(message.content) <= 2000
+    assert message.content.endswith("✅ Kept · Short ready")
+
+
+def test_sync_drops_deleted_messages_but_retries_other_errors(monkeypatch):
+    client, _ = _editing(monkeypatch)
+    response = SimpleNamespace(status=404, reason="x")
+
+    class Broken(FakeChannel):
+        error = discord.NotFound(response, "gone")
+
+        async def fetch_message(self, message_id):
+            raise self.error
+    monkeypatch.setattr(client, "get_partial_messageable", lambda cid: Broken())
+    client.api.pending = [{**client.api.clip, "sync": "s"}]
+    asyncio.run(client.sync_messages())
+    assert client.api.calls == [("synced", "c1", "s")]
+    Broken.error = discord.Forbidden(SimpleNamespace(status=403, reason="x"), "no")
+    client.api.pending = [{**client.api.clip, "sync": "s"}]
+    asyncio.run(client.sync_messages())
+    assert len(client.api.calls) == 1

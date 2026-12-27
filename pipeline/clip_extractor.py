@@ -160,13 +160,13 @@ def _extract_single_clip(config: Config, clip: Clip, video_path: str) -> tuple[i
     requested_duration = clip.end - clip.start
 
     # Input-side seek (-ss before -i) jumps to nearest keyframe instantly.
-    # Re-encode to H.264/AAC for compatibility; ultrafast keeps it quick.
+    # Re-encode to H.264/AAC for compatibility; this is the full-quality original.
     extract_cmd = [
         "ffmpeg", "-y",
         "-ss", str(clip.start),
         "-i", video_path,
         "-t", str(requested_duration),
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
         "-c:a", "aac", "-b:a", "128k",
         "-avoid_negative_ts", "make_zero",
         "-movflags", "+faststart",
