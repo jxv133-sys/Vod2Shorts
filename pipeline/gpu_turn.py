@@ -7,6 +7,10 @@ time, see ``PCTurn._take_turn``) and ``post``:
 - waits until Idle Hands says to go,
 - drops the call when the turn is paused, and sends it again afterwards.
 
+With Idle Hands' own Ollama address in OLLAMA_HOST, it gives each LLM call a
+turn by itself. A job must not hold the PC then, or its calls would wait for its
+own turn; it uses ``hold_ollama`` instead, see ``_post_queued``.
+
 Without a hold (the ``idle_hands`` setting is off, or the command line is
 used), ``post`` is just ``requests.post``.
 """
@@ -20,6 +24,7 @@ import socket
 import threading
 import time
 from typing import Callable
+from urllib.parse import urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -37,8 +42,12 @@ RECONNECT = 5.0
 AFTER_REFUSAL = 30.0
 CONTAINER_START = 90.0  # how long the Whisper container may take to answer
 
+QUEUE_TIMEOUT = (10, 3600)  # a queued LLM call may wait for a whole game
+SLOW_ANSWER = 60.0          # after this long, a job says what it's waiting for
+
 NO_ANSWER = "Waiting for the PC (Idle Hands doesn't answer)"
 NO_TURN = "Waiting for the PC to be free"
+NO_LLM_ANSWER = "Waiting for the LLM on the PC"
 
 
 class TurnCancelled(requests.ConnectionError):
@@ -54,6 +63,11 @@ class _Call:
         self._lock = threading.Lock()
 
     def connected(self, sock) -> None:
+        # Notice within a minute that the PC is gone, also while waiting for an answer
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for option, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, option):
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, option), value)
         with self._lock:
             self._sock = sock
             dropped = self.dropped
@@ -134,6 +148,98 @@ def missing_settings() -> str:
                if not os.environ.get(name, "").strip()]
     return (f"Sharing the PC with Idle Hands is on, but {' and '.join(missing)} "
             "isn't set in the server's .env") if missing else ""
+
+
+def queued(url: str) -> bool:
+    """Whether *url* is Ollama behind Idle Hands, which gives each call its turn.
+
+    That's an LLM address on the PC in IDLE_HANDS_ADDRESS, on another port than
+    Ollama's own.
+    """
+    pc_host = address().rpartition(":")[0].lower()
+    parts = urlsplit(url)
+    return bool(pc_host and parts.path.endswith("/api/generate") and parts.hostname == pc_host
+                and parts.port != 11434)
+
+
+class OllamaHold:
+    """A job whose LLM calls wait their turn at Idle Hands' Ollama address."""
+
+    def __init__(self, cancelled: Callable[[], bool], log: Callable[[str], None]) -> None:
+        self.cancelled = cancelled
+        self._log = log
+        self._why = ""
+
+    def waiting(self) -> str:
+        return self._why
+
+    def tell(self, why: str) -> None:
+        if why != self._why:
+            self._why = why
+            self._log(f"[PC] {why or 'Got an answer, carrying on'}")
+
+    def release(self) -> None:
+        if self in _ollama_holds:
+            _ollama_holds.remove(self)
+
+
+_ollama_holds: list[OllamaHold] = []
+
+
+def hold_ollama(cancelled: Callable[[], bool], log: Callable[[str], None]) -> OllamaHold:
+    """Let a job cancel its queued LLM calls and say what they wait for."""
+    hold = OllamaHold(cancelled, log)
+    _ollama_holds.append(hold)
+    return hold
+
+
+def _post_queued(url: str, **kwargs) -> requests.Response:
+    """Ask until there's an answer: Idle Hands may be closed, or cut one off for a pause.
+
+    Raises:
+        TurnCancelled: every job that uses the LLM was cancelled meanwhile.
+    """
+    kwargs["timeout"] = QUEUE_TIMEOUT
+
+    def cancelled() -> bool:
+        holds = list(_ollama_holds)
+        return bool(holds) and all(h.cancelled() for h in holds)
+
+    def tell(why: str) -> None:
+        for hold in list(_ollama_holds):
+            hold.tell(why)
+
+    def watch(call: _Call, answered: threading.Event) -> None:
+        slow = time.monotonic() + SLOW_ANSWER
+        while not answered.wait(TICK):
+            if cancelled():
+                call.drop()
+                return
+            if time.monotonic() > slow:
+                tell(NO_LLM_ANSWER)
+
+    while True:
+        if cancelled():
+            raise TurnCancelled("Cancelled while waiting for the PC")
+        call, answered = _Call(), threading.Event()
+        threading.Thread(target=watch, args=(call, answered), daemon=True).start()
+        try:
+            response = call.post(url, **kwargs)
+            if response.status_code not in (502, 503, 504):
+                tell("")
+                return response
+            why = f"{NO_LLM_ANSWER} (it said: {response.text.strip()[:100] or response.status_code})"
+        except (requests.ConnectionError, requests.Timeout,
+                requests.exceptions.ChunkedEncodingError) as exc:
+            why = NO_LLM_ANSWER
+            logger.info("[PC] The LLM call broke off, asking again: %s", exc)
+        finally:
+            answered.set()
+        if not call.dropped:
+            tell(why)
+            again = time.monotonic() + RECONNECT
+            while time.monotonic() < again and not cancelled():
+                time.sleep(TICK)
 
 
 class _Refused(Exception):
@@ -328,4 +434,8 @@ def _whisper_answers() -> bool:
 
 
 pc = PCTurn()
-post = pc.post
+
+
+def post(url: str, **kwargs) -> requests.Response:
+    """``requests.post`` that shares the PC, whichever way it's set up."""
+    return _post_queued(url, **kwargs) if queued(url) else pc.post(url, **kwargs)

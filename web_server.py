@@ -58,6 +58,7 @@ from pipeline.scorer import score_segments
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
 from pipeline import gpu_turn, whisper_server
+from pipeline.pc_whisper import unload_llm
 from pipeline.models import Clip, FacecamRegion, Transcript
 from pipeline.clip_picker import Loudness, pick_clips, transcript_words
 from pipeline.edit_plan import EditPlan, build_plan
@@ -1030,7 +1031,8 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
                 f"LLM model '{cfg.llm_model}' isn't available at {cfg.llm_endpoint} "
                 f"(set OLLAMA_HOST). On the Ollama server run: ollama pull {cfg.llm_model}")
 
-    if cfg.idle_hands and (cfg.llm_enabled or cfg.whisper_url or cfg.whisper_on_pc) and gpu_turn.missing_settings():
+    if cfg.idle_hands and (cfg.whisper_url or cfg.whisper_on_pc or (
+            cfg.llm_enabled and not gpu_turn.queued(cfg.llm_endpoint))) and gpu_turn.missing_settings():
         shutil.rmtree(cfg.work_dir, ignore_errors=True)
         raise PipelineError(gpu_turn.missing_settings())
 
@@ -1070,6 +1072,15 @@ def _claim_pc(job: Job) -> None:
     if job.config.idle_hands and job.pc_hold is None:
         job.pc_hold = gpu_turn.pc.hold(job.config.llm_model if job.config.llm_enabled else "",
                                        job.cancel_event.is_set, job.add_log)
+
+
+def _claim_llm(job: Job) -> None:
+    """Get ready for LLM calls. Never holds the PC while Idle Hands queues them itself."""
+    if gpu_turn.queued(job.config.llm_endpoint):
+        job.release_pc()
+        job.pc_hold = gpu_turn.hold_ollama(job.cancel_event.is_set, job.add_log)
+    else:
+        _claim_pc(job)
 
 
 def _execute_pipeline(job: Job) -> None:
@@ -1116,6 +1127,11 @@ def _execute_pipeline(job: Job) -> None:
         job.add_progress(2, total_stages, "Transcription", 10)
         log("[Transcriber] Starting...")
         if job.config.whisper_url or job.config.whisper_on_pc:
+            if job.config.llm_enabled and gpu_turn.queued(job.config.llm_endpoint):
+                # Free the card first; once this job holds the PC, the call would wait for itself
+                _claim_llm(job)
+                unload_llm(job.config)
+                job.release_pc()
             _claim_pc(job)
         t0 = time.time()
         
@@ -1138,7 +1154,7 @@ def _execute_pipeline(job: Job) -> None:
         job.add_progress(3, total_stages, "Scoring Segments", 65)
         log("[Scorer] Starting...")
         if job.config.llm_enabled:
-            _claim_pc(job)
+            _claim_llm(job)
         else:
             job.release_pc()
         t0 = time.time()

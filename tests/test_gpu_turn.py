@@ -38,9 +38,16 @@ def ollama():
             if http.slow > 0:
                 http.slow -= 1
                 http.release.wait(20)
+            if http.break_off > 0:
+                http.break_off -= 1
+                self.send_response(200)
+                self.send_header("Content-Length", "500")
+                self.end_headers()
+                self.wfile.write(b'{"resp')
+                return
             body = json.dumps({"response": f"answer {http.asked}"}).encode()
             try:
-                self.send_response(200)
+                self.send_response(http.busy.pop() if http.busy else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -49,7 +56,8 @@ def ollama():
 
     http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     http.daemon_threads = True
-    http.asked, http.slow, http.release = 0, 0, threading.Event()
+    http.busy = []
+    http.asked, http.slow, http.break_off, http.release = 0, 0, 0, threading.Event()
     http.url = f"http://127.0.0.1:{http.server_port}/api/generate"
     threading.Thread(target=http.serve_forever, daemon=True).start()
     yield http
@@ -336,3 +344,102 @@ def _job_waiting(server, monkeypatch):
             raise TranscriptionError(str(exc)) from exc
     monkeypatch.setattr(web_server, "transcribe", transcribe)
     return job
+
+
+# -- Idle Hands' own Ollama address ----------------------------------------------------
+
+@pytest.mark.parametrize("pc, url, expected", [
+    ("192.168.1.50", "http://192.168.1.50:6901/api/generate", True),
+    ("192.168.1.50:6900", "http://192.168.1.50:6901/some/key/api/generate", True),
+    ("192.168.1.50", "http://192.168.1.50:11434/api/generate", False),   # Ollama itself
+    ("192.168.1.50", "http://192.168.1.60:6901/api/generate", False),    # another machine
+    ("192.168.1.50", "http://192.168.1.50:8767/run", False),             # not Ollama
+    ("", "http://192.168.1.50:6901/api/generate", False),
+])
+def test_recognises_the_ollama_address(monkeypatch, pc, url, expected):
+    monkeypatch.setenv("IDLE_HANDS_ADDRESS", pc)
+    assert gpu_turn.queued(url) is expected
+
+
+@pytest.fixture
+def ollama_hold():
+    state = {"cancelled": False, "log": []}
+    hold = gpu_turn.hold_ollama(lambda: state["cancelled"], state["log"].append)
+    hold.state = state
+    yield hold
+    hold.release()
+
+
+def test_a_queued_call_waits_past_its_timeout_and_says_so(ollama, idle_hands, ollama_hold, monkeypatch):
+    monkeypatch.setattr(gpu_turn, "SLOW_ANSWER", 0.3)
+    ollama.slow = 1
+    results = []
+    caller = threading.Thread(target=lambda: results.append(gpu_turn.post(ollama.url, json={}, timeout=0.1)))
+    caller.start()
+    _until(lambda: ollama_hold.waiting() == gpu_turn.NO_LLM_ANSWER)
+    ollama.release.set()
+    caller.join(5)
+    assert results[0].json() == {"response": "answer 1"} and ollama_hold.waiting() == ""
+    assert idle_hands.asked == []      # no turn of its own
+
+
+def test_a_queued_call_asks_again_when_cut_off_or_busy(ollama, idle_hands, ollama_hold):
+    ollama.break_off, ollama.busy = 2, [503]
+    assert gpu_turn.post(ollama.url, json={}, timeout=1).json() == {"response": "answer 4"}
+    assert ollama_hold.state["log"][-1] == "[PC] Got an answer, carrying on"
+
+
+def test_a_queued_call_passes_on_real_errors(ollama, idle_hands, ollama_hold):
+    ollama.busy = [404]
+    assert gpu_turn.post(ollama.url, json={}).status_code == 404 and ollama.asked == 1
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_cancelling_ends_a_queued_call(ollama, idle_hands, ollama_hold, there):
+    ollama.slow = 1
+    url = ollama.url if there else "http://127.0.0.1:9/api/generate"
+    errors = []
+
+    def ask():
+        try:
+            gpu_turn.post(url, json={})
+        except TurnCancelled as exc:
+            errors.append(exc)
+    caller = threading.Thread(target=ask)
+    caller.start()
+    time.sleep(0.4)
+    ollama_hold.state["cancelled"] = True
+    caller.join(3)
+    assert errors
+
+
+def test_a_job_never_holds_the_pc_while_its_llm_calls_queue(server, idle_hands, monkeypatch):
+    """Its calls would wait for the job's own turn, forever."""
+    monkeypatch.setattr("pipeline.scorer._check_llm_model_available", lambda cfg: True)
+    events = []
+
+    class Turn:
+        def hold(self, *args):
+            events.append("take turn")
+            return self
+
+        def release(self):
+            events.append("give turn back")
+
+        def waiting(self):
+            return ""
+    monkeypatch.setattr(gpu_turn, "pc", Turn())
+    monkeypatch.setattr(web_server, "unload_llm", lambda cfg: events.append("unload LLM"))
+    monkeypatch.setattr(web_server, "extract_audio", lambda *a: "a.wav")
+    monkeypatch.setattr(web_server, "transcribe", lambda *a, **k: (
+        events.append("transcribe"), web_server.Transcript(segments=[]))[1])
+    monkeypatch.setattr(web_server, "score_segments", lambda *a, **k: events.append("LLM") or [])
+    job = _job({"whisper_on_pc": "true", "idle_hands": "true", "llm_enabled": "true"})
+    job.source_url, job.video_path = "", "v.mp4"
+    job.config.llm_endpoint = "http://127.0.0.1:6901/api/generate"
+    events.clear()
+    monkeypatch.setattr(logging.getLogger("pipeline"), "level", logging.getLogger("pipeline").level)
+    web_server._execute_pipeline(job)
+    assert events == ["unload LLM", "take turn", "transcribe", "give turn back", "LLM"]
+    job.release_pc()
+    assert gpu_turn._ollama_holds == []

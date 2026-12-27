@@ -426,6 +426,13 @@ nothing that was already finished is lost. Nothing else has to run on the PC.
 3. Turn on **Share the PC with Idle Hands** on the Settings page, or
    `idle_hands` with `/settings set`. New jobs use it.
 
+**Or let Idle Hands queue the LLM calls.** Copy the Ollama address from **Other
+computers** into `OLLAMA_HOST` in `.env`, in place of `http://...:11434`, and
+set `IDLE_HANDS_ADDRESS` to the same PC. Each LLM call then waits its turn there
+by itself, even with `idle_hands` off, and is sent again if a pause cuts it off.
+Transcribing on the PC still takes a turn, which the job gives back before the
+LLM starts. `/settings show` and the Settings page say when this is in use.
+
 With a Whisper server in Docker on that PC, also set
 `IDLE_HANDS_CONTAINER=speaches` and tick that container in Idle Hands. It then
 runs only during a turn, so create it without `--restart unless-stopped`.

@@ -78,7 +78,7 @@ def _ollama_endpoint() -> str:
     host = os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
     if host.endswith("/api/generate"):
         host = host[: -len("/api/generate")]
-    return host
+    return f"{host} (each call waits its turn at Idle Hands)" if gpu_turn.queued(f"{host}/api/generate") else host
 
 
 def cached_vods(server: ModuleType) -> list[dict]:
