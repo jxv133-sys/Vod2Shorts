@@ -30,6 +30,9 @@
   doesn't lose them.
 
 ### Changed
+- Scoring a long video takes seconds instead of half an hour or more, with far
+  less memory. Pitch now counts towards the excitement score; before, it always
+  failed and was left out.
 - The web page is rebuilt as New batch, Review, Ready and Settings. It shares
   its saved settings and downloaded VODs with the Discord bot.
 - `main.py --shorts` uses the new editing, with `--edit-style`.

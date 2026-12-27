@@ -23,6 +23,7 @@ from config import Config
 from pipeline import gpu_turn
 from pipeline.exceptions import LLMScoringError
 from pipeline.models import LLMMetadata, ScoredSegment, Segment, Transcript
+from pipeline.pitch import pitch_per_window
 
 logger = logging.getLogger(__name__)
 
@@ -355,41 +356,8 @@ def compute_audio_features(config: Config, wav_path: str) -> list:
     # Extract volume (RMS energy) per window
     rms = librosa.feature.rms(y=y, hop_length=hop_length)[0]
     
-    # Extract pitch (F0 fundamental frequency) per window
-    # Using pyin algorithm for better pitch tracking
-    # Adjust parameters based on audio duration to avoid frame_length issues
-    audio_duration = len(y) / sr
-    
-    # Use smaller hop_length for pitch to get better resolution
-    pitch_hop_length = max(512, min(hop_length, len(y) // 10))
-    
-    # frame_length should be at least 2048 but not larger than audio length
-    frame_length = min(2048, len(y))
-    
     try:
-        f0, voiced_flag, voiced_probs = librosa.pyin(
-            y,
-            fmin=librosa.note_to_hz('C2'),  # ~65 Hz (low male voice)
-            fmax=librosa.note_to_hz('C7'),  # ~2093 Hz (high female voice)
-            sr=sr,
-            hop_length=pitch_hop_length,
-            frame_length=frame_length,
-        )
-        
-        # Replace NaN pitch values (unvoiced segments) with 0
-        f0 = np.nan_to_num(f0, nan=0.0)
-        
-        # If pitch was extracted at different resolution, resample to match RMS
-        if len(f0) != len(rms):
-            # Resample f0 to match rms length
-            from scipy import interpolate
-            if len(f0) > 1:
-                x_old = np.linspace(0, 1, len(f0))
-                x_new = np.linspace(0, 1, len(rms))
-                f_interp = interpolate.interp1d(x_old, f0, kind='linear', fill_value='extrapolate')
-                f0 = f_interp(x_new)
-            else:
-                f0 = np.zeros(len(rms))
+        f0 = pitch_per_window(y, sr, window_size, len(rms))
     except Exception as exc:
         logger.warning("Pitch extraction failed for %s: %s. Using zero pitch.", wav_path, exc)
         f0 = np.zeros(len(rms))
@@ -1254,6 +1222,7 @@ def score_segments(
     if config.emotion_detection_enabled:
         from pipeline.emotion_detector import extract_emotion_features
         
+        logger.info("Scorer: looking for laughter, screams and excitement...")
         emotion_features = extract_emotion_features(wav_path, window_size=config.audio_feature_window)
         
         if emotion_features:
