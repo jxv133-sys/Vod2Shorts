@@ -1008,7 +1008,8 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
     cfg.language = settings["language"]
     cfg.llm_enabled = bool(settings["llm_enabled"])
     cfg.llm_model = settings["llm_model"]
-    cfg.idle_hands = bool(settings["idle_hands"])
+    cfg.whisper_on_pc = bool(settings["whisper_on_pc"])
+    cfg.idle_hands = bool(settings["idle_hands"]) or cfg.whisper_on_pc
     # The picker already cuts tightly, and the Short carries the captions; the
     # original stays clean for anyone who wants to edit it by hand.
     cfg.trim_silence = False
@@ -1029,7 +1030,7 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
                 f"LLM model '{cfg.llm_model}' isn't available at {cfg.llm_endpoint} "
                 f"(set OLLAMA_HOST). On the Ollama server run: ollama pull {cfg.llm_model}")
 
-    if cfg.idle_hands and (cfg.llm_enabled or cfg.whisper_url) and gpu_turn.missing_settings():
+    if cfg.idle_hands and (cfg.llm_enabled or cfg.whisper_url or cfg.whisper_on_pc) and gpu_turn.missing_settings():
         shutil.rmtree(cfg.work_dir, ignore_errors=True)
         raise PipelineError(gpu_turn.missing_settings())
 
@@ -1114,7 +1115,7 @@ def _execute_pipeline(job: Job) -> None:
             raise _CancelledError()
         job.add_progress(2, total_stages, "Transcription", 10)
         log("[Transcriber] Starting...")
-        if job.config.whisper_url:
+        if job.config.whisper_url or job.config.whisper_on_pc:
             _claim_pc(job)
         t0 = time.time()
         

@@ -294,6 +294,12 @@ def test_a_job_is_refused_without_the_address_and_key(server, monkeypatch):
         _job({"idle_hands": "true"})
 
 
+def test_transcribing_on_the_pc_takes_turns_too(server, idle_hands, monkeypatch):
+    monkeypatch.setattr("pipeline.scorer._check_llm_model_available", lambda cfg: True)
+    cfg = _job({"whisper_on_pc": "true"}).config
+    assert cfg.whisper_on_pc and cfg.idle_hands
+
+
 def test_whisper_may_be_off_until_the_turn(server, idle_hands, monkeypatch):
     monkeypatch.setenv("WHISPER_URL", "http://127.0.0.1:9")
     monkeypatch.setattr("pipeline.scorer._check_llm_model_available", lambda cfg: True)

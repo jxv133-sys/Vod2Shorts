@@ -91,9 +91,10 @@ def add_settings_routes(bp: Blueprint, server: ModuleType) -> None:
     """GET/PATCH /settings and GET /cache: the same for the bot and the web GUI."""
 
     def _settings_view(settings: dict) -> dict:
+        whisper = "the PC, through Idle Hands" if settings["whisper_on_pc"] else default_whisper_url()
         return {"settings": settings, "descriptions": SETTING_DESCRIPTIONS,
                 "choices": SETTING_CHOICES, "endpoints": {"ollama": _ollama_endpoint(),
-                                                         "whisper": default_whisper_url(),
+                                                         "whisper": whisper,
                                                          "idle_hands": gpu_turn.address()}}
 
     @bp.get("/settings")

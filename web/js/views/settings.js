@@ -5,13 +5,15 @@ import { act, field, h, select, toast } from '../util.js';
 const LABELS = {
   top_n: 'Clips per VOD', whisper_model: 'Transcription model', language: 'Spoken language',
   llm_enabled: 'LLM judging', llm_model: 'LLM model', download_quality: 'Video quality',
-  edit_style: 'Editing', idle_hands: 'Share the PC with Idle Hands', cache_days: 'Days to keep VODs and unreviewed Discord clips',
+  edit_style: 'Editing', idle_hands: 'Share the PC with Idle Hands',
+  whisper_on_pc: 'Transcribe on the PC', cache_days: 'Days to keep VODs and unreviewed Discord clips',
 };
 const HINTS = {
   whisper_model: 'Bigger is slower and more accurate.',
   language: '“auto”, or a 2-letter code like en.',
   edit_style: 'Clean adds cuts, a cold open and zooms. Hype also adds shake and a boom.',
   idle_hands: 'Jobs use the PC’s GPU only when Idle Hands gives them a turn.',
+  whisper_on_pc: 'Uses the PC’s NVIDIA card through Idle Hands. The first job sets Whisper up there, which takes a while.',
   llm_enabled: 'The LLM picks between clips, sets the cuts and writes the text.',
 };
 const NAMES = { true: 'On', false: 'Off', off: 'Captions only', clean: 'Clean', hype: 'Hype' };
@@ -55,7 +57,7 @@ export async function open(root) {
       h('p', {}, 'Ollama address: ', h('code', {}, endpoints.ollama || 'not set'), ' ',
         h('span', { class: 'dim' }, 'Change it with OLLAMA_HOST in the server’s .env file.')),
       h('p', {}, 'Transcription: ', endpoints.whisper ? h('code', {}, endpoints.whisper) : 'on the server’s own CPU', ' ',
-        h('span', { class: 'dim' }, 'Use a GPU machine by setting WHISPER_URL in .env.')),
+        h('span', { class: 'dim' }, 'Turn on “Transcribe on the PC”, or set WHISPER_URL in .env, to use a graphics card.')),
       h('p', {}, 'Idle Hands: ', endpoints.idle_hands ? h('code', {}, endpoints.idle_hands) : 'not set', ' ',
         h('span', { class: 'dim' }, 'Set IDLE_HANDS_ADDRESS and IDLE_HANDS_KEY in .env to share the PC.'))),
     advanced());

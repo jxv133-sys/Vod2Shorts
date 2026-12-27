@@ -23,6 +23,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "download_quality": 720,
     "edit_style": "clean",
     "idle_hands": False,
+    "whisper_on_pc": False,
     "cache_days": 10,
 }
 
@@ -36,6 +37,7 @@ SETTING_CHOICES: dict[str, list[str] | None] = {
     "download_quality": [str(q) for q in DOWNLOAD_QUALITIES],
     "edit_style": EDIT_STYLES,
     "idle_hands": ["true", "false"],
+    "whisper_on_pc": ["true", "false"],
     "cache_days": None,
 }
 
@@ -48,6 +50,7 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     "download_quality": "Max download resolution",
     "edit_style": "Editing: off (captions only), clean (cuts, cold opens, zooms) or hype (adds shake and boom)",
     "idle_hands": "Take turns for the PC's GPU with Idle Hands at IDLE_HANDS_ADDRESS",
+    "whisper_on_pc": "Transcribe on the PC's graphics card, through Idle Hands (turns idle_hands on too)",
     "cache_days": "Days to keep downloaded VODs and unreviewed clips (1–60)",
 }
 
@@ -96,7 +99,7 @@ def validate_setting(key: str, raw: Any) -> Any:
         if value not in DOWNLOAD_QUALITIES:
             raise ValueError(f"download_quality must be one of {', '.join(map(str, DOWNLOAD_QUALITIES))}")
         return value
-    if key in ("llm_enabled", "idle_hands"):
+    if key in ("llm_enabled", "idle_hands", "whisper_on_pc"):
         return _bool(key, raw)
     if key == "whisper_model":
         value = str(raw).strip().lower()

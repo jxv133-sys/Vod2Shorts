@@ -367,7 +367,26 @@ model gives clearly better picks. Use the largest one your GPU runs well (a
 ## GPU transcription
 
 Transcribing on the app's CPU is slow. If you have a machine with an NVIDIA
-GPU, run a Whisper server there. [Speaches](https://github.com/speaches-ai/speaches)
+GPU, use it in one of two ways.
+
+### A Windows PC with Idle Hands
+
+Nothing to install on the PC, and no Docker. Set up
+[Idle Hands](#sharing-the-pc-with-idle-hands), then turn on **Transcribe on the
+PC** on the Settings page, or `whisper_on_pc` with `/settings set`. The audio is
+sent to Idle Hands on port 8767, which runs faster-whisper on the graphics card
+and sends the words back.
+
+- The first job sets it up on the PC: Python, faster-whisper and the model go
+  in one folder, `vod2shorts-whisper`, that belongs to Idle Hands' limited
+  user (in its `AppData\Local`, or else in `C:\ProgramData`). That's about 1.5 GB plus the
+  model (up to 3 GB for `large`), so that job takes longer. Delete the folder to undo it.
+- It needs an NVIDIA GTX 10 series card or newer, with a current driver.
+- If the PC can't do it, the job fails and says why; it never switches to the CPU.
+
+### A Whisper server
+
+[Speaches](https://github.com/speaches-ai/speaches)
 works out of the box:
 
 ```bash
@@ -411,7 +430,7 @@ With a Whisper server in Docker on that PC, also set
 `IDLE_HANDS_CONTAINER=speaches` and tick that container in Idle Hands. It then
 runs only during a turn, so create it without `--restart unless-stopped`.
 
-- The PC is only held while transcribing (with a Whisper server) and while the
+- The PC is only held while transcribing (on the PC or a Whisper server) and while the
   LLM scores and picks clips. Downloading and making the Shorts happen on the
   server, so other jobs get the GPU meanwhile.
 - A job that's waiting says "Waiting for the PC" instead of its step, with the

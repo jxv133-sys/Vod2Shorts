@@ -413,6 +413,8 @@ def test_settings_show_the_whisper_server(client, monkeypatch):
     assert client.get("/api/bot/settings", headers=AUTH).get_json()["endpoints"]["whisper"] == "http://gpu-box:8000"
     monkeypatch.delenv("WHISPER_URL")
     assert client.get("/api/bot/settings", headers=AUTH).get_json()["endpoints"]["whisper"] == ""
+    client.patch("/api/bot/settings", headers=AUTH, json={"whisper_on_pc": "true"})
+    assert "Idle Hands" in client.get("/api/bot/settings", headers=AUTH).get_json()["endpoints"]["whisper"]
 
 
 def test_a_job_is_refused_when_the_whisper_server_is_off(client, server, monkeypatch):
