@@ -9,6 +9,7 @@ import re
 import requests
 
 from config import Config
+from pipeline import gpu_turn
 from pipeline.exceptions import LLMScoringError
 
 logger = logging.getLogger(__name__)
@@ -45,11 +46,11 @@ def generate_json(config: Config, prompt: str, schema: dict) -> dict:
                "format": schema, "think": False,
                "options": {"temperature": 0.3, "num_ctx": 8192}}
     try:
-        response = requests.post(config.llm_endpoint, json=payload, timeout=TIMEOUT_SECONDS)
+        response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=TIMEOUT_SECONDS)
         if response.status_code == 400:
             payload.pop("think")
             payload["format"] = "json"
-            response = requests.post(config.llm_endpoint, json=payload, timeout=TIMEOUT_SECONDS)
+            response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=TIMEOUT_SECONDS)
     except requests.RequestException as exc:
         raise LLMScoringError(f"LLM request to {config.llm_endpoint} failed: {exc}") from exc
     if response.status_code != 200:

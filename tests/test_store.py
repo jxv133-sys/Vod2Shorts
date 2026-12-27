@@ -48,6 +48,7 @@ def test_defaults_match_spec():
         "top_n": 5, "whisper_model": "base", "language": "auto",
         "llm_enabled": False, "llm_model": "llama3.2:1b",
         "download_quality": 720, "edit_style": "clean", "cache_days": 10,
+        "idle_hands": False,
     }
 
 

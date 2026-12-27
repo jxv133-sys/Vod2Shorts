@@ -18,6 +18,9 @@
 - **Facecam box:** mark the camera by hand and make the Short again.
 - **GPU transcription:** set `WHISPER_URL` to a Whisper server on another
   machine. `/settings show` and the Settings page show it.
+- **Idle Hands:** with the `idle_hands` setting on and `idle_hands_helper.py`
+  running on the GPU machine, jobs use its GPU only during a turn and give way
+  when paused.
 - Docker keeps Whisper models and transcripts in `data/cache/`, so a rebuild
   doesn't lose them.
 

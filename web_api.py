@@ -100,7 +100,7 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
             "status": _status(job), "error": job.error, "source_url": job.source_url,
             "name": job.video_title or os.path.basename(job.video_path) or job.source_url,
             "created_at": job.created_at, "finished_at": job.finished_at,
-            "progress": job.progress, "queue_position": position,
+            "progress": job.current_progress(), "queue_position": position,
             "cancelling": job.cancel_event.is_set() and job.status in active,
             "clips": len(reviews), "to_review": reviews.count("unreviewed"),
             "options": {k: v for k, v in job.job_config_options.items()
