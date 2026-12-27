@@ -18,6 +18,7 @@ from typing import Optional
 import numpy as np
 
 from pipeline.models import EmotionFeatures
+from pipeline.pitch import pitch_per_window
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ def extract_emotion_features(
     Strategy:
     1. Load audio with librosa
     2. Extract features per window:
-       - Pitch: librosa.pyin() for F0 tracking
+       - Pitch: pitch_per_window()
        - Volume: librosa.feature.rms()
        - Spectral centroid: librosa.feature.spectral_centroid()
        - ZCR: librosa.feature.zero_crossing_rate()
@@ -71,36 +72,8 @@ def extract_emotion_features(
     # Extract volume (RMS energy)
     rms = librosa.feature.rms(y=y, hop_length=hop_length)[0]
     
-    # Extract pitch (F0 fundamental frequency)
-    # Use a much smaller hop_length for pitch to avoid frame_length issues
-    # pitch_hop_length must be significantly smaller than frame_length
-    pitch_hop_length = min(512, len(y) // 20)  # Use 512 or smaller
-    pitch_hop_length = max(256, pitch_hop_length)  # But at least 256
-    # frame_length should be at least 2048 but not larger than audio length
-    frame_length = min(2048, len(y))
-    
     try:
-        f0, voiced_flag, voiced_probs = librosa.pyin(
-            y,
-            fmin=librosa.note_to_hz('C2'),  # ~65 Hz
-            fmax=librosa.note_to_hz('C7'),  # ~2093 Hz
-            sr=sr,
-            hop_length=pitch_hop_length,
-            frame_length=frame_length,
-        )
-        # Replace NaN with 0
-        f0 = np.nan_to_num(f0, nan=0.0)
-        
-        # Resample f0 to match rms length if needed
-        if len(f0) != len(rms):
-            from scipy import interpolate
-            if len(f0) > 1:
-                x_old = np.linspace(0, 1, len(f0))
-                x_new = np.linspace(0, 1, len(rms))
-                f_interp = interpolate.interp1d(x_old, f0, kind='linear', fill_value='extrapolate')
-                f0 = f_interp(x_new)
-            else:
-                f0 = np.zeros(len(rms))
+        f0 = pitch_per_window(y, sr, window_size, len(rms))
     except Exception as exc:
         logger.warning("Pitch extraction failed for %s: %s. Using zero pitch.", wav_path, exc)
         f0 = np.zeros(len(rms))

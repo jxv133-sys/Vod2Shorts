@@ -86,21 +86,11 @@ def test_extract_emotion_features_with_mocked_librosa():
     # RMS: 4 windows for 2 seconds at 0.5s window size
     mock_librosa.feature.rms.return_value = np.array([[0.5, 0.6, 0.7, 0.4]])
     
-    # Pitch (F0): same length as RMS
-    mock_librosa.pyin.return_value = (
-        np.array([200.0, 300.0, 400.0, 150.0]),  # f0
-        np.array([True, True, True, True]),       # voiced_flag
-        np.array([0.9, 0.9, 0.9, 0.9])           # voiced_probs
-    )
-    
     # Spectral centroid
     mock_librosa.feature.spectral_centroid.return_value = np.array([[2000.0, 2500.0, 3500.0, 1800.0]])
     
     # Zero-crossing rate
     mock_librosa.feature.zero_crossing_rate.return_value = np.array([[0.05, 0.08, 0.12, 0.04]])
-    
-    # Mock note_to_hz
-    mock_librosa.note_to_hz.side_effect = lambda x: 65.0 if x == 'C2' else 2093.0
     
     # Patch the import inside the function
     with patch.dict('sys.modules', {'librosa': mock_librosa}):
@@ -117,7 +107,6 @@ def test_extract_emotion_features_with_mocked_librosa():
     # Verify librosa was called correctly
     mock_librosa.load.assert_called_once()
     mock_librosa.feature.rms.assert_called_once()
-    mock_librosa.pyin.assert_called_once()
     mock_librosa.feature.spectral_centroid.assert_called_once()
     mock_librosa.feature.zero_crossing_rate.assert_called_once()
     
