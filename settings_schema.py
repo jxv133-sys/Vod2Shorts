@@ -47,7 +47,7 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     "llm_model": "Ollama model name (must be pulled on that server)",
     "download_quality": "Max download resolution",
     "edit_style": "Editing: off (captions only), clean (cuts, cold opens, zooms) or hype (adds shake and boom)",
-    "idle_hands": "Take turns for the PC's GPU with Idle Hands (needs idle_hands_helper.py running on that PC)",
+    "idle_hands": "Take turns for the PC's GPU with Idle Hands at IDLE_HANDS_ADDRESS",
     "cache_days": "Days to keep downloaded VODs and unreviewed clips (1–60)",
 }
 

@@ -151,6 +151,8 @@ def settings_text(body: dict) -> str:
         lines.append(f"Ollama endpoint: {endpoints['ollama'] or 'not set (OLLAMA_HOST in .env)'}")
     if "whisper" in endpoints:
         lines.append("Transcription: " + (endpoints["whisper"] or "on the app's own CPU (WHISPER_URL in .env)"))
+    if "idle_hands" in endpoints:
+        lines.append("Idle Hands: " + (endpoints["idle_hands"] or "not set (IDLE_HANDS_ADDRESS in .env)"))
     lines.append("Change one with `/settings set`.")
     return "\n".join(lines)
 

@@ -169,6 +169,11 @@ def test_settings_text_shows_endpoint():
     assert "Ollama endpoint: not set (OLLAMA_HOST in .env)" in unset
 
 
+def test_settings_text_shows_idle_hands():
+    assert "pc:6900" in settings_text({"settings": {}, "endpoints": {"idle_hands": "pc:6900"}})
+    assert "IDLE_HANDS_ADDRESS" in settings_text({"settings": {}, "endpoints": {"idle_hands": ""}})
+
+
 def test_settings_show_where_transcription_runs():
     on = settings_text({"settings": {}, "endpoints": {"whisper": "http://gpu:8000"}})
     assert "Transcription: http://gpu:8000" in on

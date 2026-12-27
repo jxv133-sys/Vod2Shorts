@@ -18,6 +18,10 @@ services:
       # Optional Whisper server on a GPU machine; set it in .env
       - WHISPER_URL=${WHISPER_URL:-}
       - WHISPER_SERVER_MODEL=${WHISPER_SERVER_MODEL:-}
+      # Optional: take turns for that machine's GPU with Idle Hands; set them in .env
+      - IDLE_HANDS_ADDRESS=${IDLE_HANDS_ADDRESS:-}
+      - IDLE_HANDS_KEY=${IDLE_HANDS_KEY:-}
+      - IDLE_HANDS_CONTAINER=${IDLE_HANDS_CONTAINER:-}
       # Turns on the Discord bot API (/api/bot); set it in .env
       - VOD2SHORTS_API_TOKEN=${VOD2SHORTS_API_TOKEN:-}
       # Optional cookies.txt for yt-dlp, as a path inside the container

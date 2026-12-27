@@ -1029,7 +1029,11 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
                 f"LLM model '{cfg.llm_model}' isn't available at {cfg.llm_endpoint} "
                 f"(set OLLAMA_HOST). On the Ollama server run: ollama pull {cfg.llm_model}")
 
-    # With Idle Hands the helper only runs the Whisper server during a turn
+    if cfg.idle_hands and (cfg.llm_enabled or cfg.whisper_url) and gpu_turn.missing_settings():
+        shutil.rmtree(cfg.work_dir, ignore_errors=True)
+        raise PipelineError(gpu_turn.missing_settings())
+
+    # With Idle Hands the Whisper server may only run during a turn
     if cfg.whisper_url and not cfg.idle_hands and not whisper_server.reachable(cfg.whisper_url):
         shutil.rmtree(cfg.work_dir, ignore_errors=True)
         raise PipelineError(whisper_server.unreachable_message(cfg.whisper_url))
@@ -1322,22 +1326,6 @@ def web_assets(folder: str, filename: str):
     # max_age=0: browsers check for a new version, so an update shows at once
     return send_from_directory(str(WEB_DIR / folder), filename, max_age=0,
                                mimetype=types.get(os.path.splitext(filename)[1]))
-
-
-@app.get("/idle_hands_helper.py")
-def idle_hands_helper():
-    """The helper to run on the PC, so it can be fetched without the repository."""
-    return send_from_directory(str(Path(__file__).parent), "idle_hands_helper.py",
-                               mimetype="text/plain", max_age=0)
-
-
-@app.post("/api/pc-turn")
-def pc_turn():
-    """The helper's once-a-second report; answers whether a job wants the PC."""
-    body = request.get_json(silent=True)
-    if not isinstance(body, dict) or not isinstance(body.get("go"), bool):
-        return jsonify({"error": "Send {\"go\": true or false}"}), 400
-    return jsonify(gpu_turn.pc.report(body["go"]))
 
 
 @app.route("/mini-editor")

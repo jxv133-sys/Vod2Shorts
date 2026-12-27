@@ -392,36 +392,31 @@ Then set `WHISPER_URL=http://YOUR_GPU_MACHINE:8000` in `.env` and run
 
 ## Sharing the PC with Idle Hands
 
-If the PC with Ollama and Whisper runs Idle Hands, Vod2Shorts can take turns
-with everything else on it. Jobs then use its GPU only when Idle Hands says so.
-On a pause, the LLM or Whisper request that's running is dropped at once and
-sent again afterwards; nothing that was already finished is lost.
+If the PC with Ollama runs Idle Hands, Vod2Shorts can take turns with
+everything else on it. Jobs then use its GPU only when Idle Hands says so. On a
+pause, the request that's running is dropped at once and sent again afterwards;
+nothing that was already finished is lost. Nothing else has to run on the PC.
 
-1. On that PC, get the helper and leave it running (it needs Python, nothing else):
+1. In Idle Hands, turn on **Other computers** and copy the key.
+2. In `.env`, set the PC's address and that key, then run `docker compose up -d`:
 
-   ```powershell
-   curl.exe -o idle_hands_helper.py http://YOUR_SERVER:6800/idle_hands_helper.py
    ```
-   ```powershell
-   python idle_hands_helper.py http://YOUR_SERVER:6800
+   IDLE_HANDS_ADDRESS=192.168.1.50
+   IDLE_HANDS_KEY=the-key
    ```
-
-   It looks for `IdleHands.exe` in `projects\idle-hands` in your user folder;
-   use `--idle-hands PATH` if it's somewhere else.
-2. Turn on **Share the PC with Idle Hands** on the Settings page, or
+3. Turn on **Share the PC with Idle Hands** on the Settings page, or
    `idle_hands` with `/settings set`. New jobs use it.
 
-With a Whisper server in Docker on that PC, add `--whisper-container speaches`.
-The helper starts the container for a turn and stops it on a pause, which is
-what frees its GPU memory. Create the container without
-`--restart unless-stopped`, or it also starts whenever Docker does.
+With a Whisper server in Docker on that PC, also set
+`IDLE_HANDS_CONTAINER=speaches` and tick that container in Idle Hands. It then
+runs only during a turn, so create it without `--restart unless-stopped`.
 
 - The PC is only held while transcribing (with a Whisper server) and while the
   LLM scores and picks clips. Downloading and making the Shorts happen on the
   server, so other jobs get the GPU meanwhile.
-- A job that's waiting says "Waiting for the PC" instead of its step. If it says
-  the helper isn't connected, start the helper. Cancelling works while it waits.
-- Idle Hands unloads the job's LLM model itself on a pause.
+- A job that's waiting says "Waiting for the PC" instead of its step, with the
+  reason if Idle Hands doesn't answer or refuses. Cancelling works while it waits.
+- The key is sent unencrypted, so use this on your own network only.
 
 ---
 

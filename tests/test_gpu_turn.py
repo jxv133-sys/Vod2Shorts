@@ -1,29 +1,22 @@
-"""Taking turns for the PC's GPU: the server's side and the helper on the PC."""
+"""Taking turns for the PC's GPU: with a stand-in for Idle Hands."""
 
 from __future__ import annotations
 
 import json
 import logging
-import os
-import subprocess
-import sys
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import pytest
 import requests
-from werkzeug.serving import make_server
 
 import web_server
 from pipeline import gpu_turn
-from pipeline.exceptions import TranscriptionError
-from pipeline.gpu_turn import NO_HELPER, NO_TURN, PCTurn, TurnCancelled
-from tests.test_web_server_persistence import client, server  # noqa: F401
-
-HELPER = Path(__file__).parent.parent / "idle_hands_helper.py"
-
+from pipeline.exceptions import PipelineError, TranscriptionError
+from pipeline.gpu_turn import NO_ANSWER, NO_TURN, PCTurn, TurnCancelled
+from tests.test_web_server_persistence import server  # noqa: F401
 
 def _until(check, seconds=8.0):
     end = time.monotonic() + seconds
@@ -78,105 +71,204 @@ class _Post(threading.Thread):
             self.result = exc
 
 
+_held = []
+
+
+@pytest.fixture(autouse=True)
+def hang_up_after():
+    """A turn left open would reconnect to the next test's Idle Hands."""
+    yield
+    for hold in _held:
+        hold.release()
+    _until(lambda: all(hold._turn._thread is None for hold in _held))
+    _held.clear()
+
+
 def _hold(turn, cancelled=lambda: False, model="big"):
     log = []
     hold = turn.hold(model, cancelled, log.append)
+    _held.append(hold)
     return hold, log
 
 
-# -- the server's side -------------------------------------------------------------
+class IdleHands:
+    """Port 6900 of a stand-in for Idle Hands; the test says what it says."""
+
+    def __init__(self):
+        self._server = socket.create_server(("127.0.0.1", 0))
+        self.port = self._server.getsockname()[1]
+        self.asked, self.heard, self._conn = [], [], None
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self._server.accept()
+            except OSError:
+                return
+            with conn, conn.makefile("r") as lines:
+                self._conn = conn
+                try:
+                    self.asked.append(json.loads(lines.readline()))
+                    for line in lines:
+                        self.heard.append(line.strip())
+                except (OSError, ValueError):
+                    pass
+                self.heard.append("closed")
+
+    def say(self, text):
+        self._conn.sendall((text + "\n").encode())
+
+    def hang_up(self):
+        self._conn.shutdown(socket.SHUT_RDWR)
+
+    def close(self):
+        self._server.close()
+
+
+@pytest.fixture
+def idle_hands(monkeypatch):
+    fake = IdleHands()
+    monkeypatch.setenv("IDLE_HANDS_ADDRESS", f"127.0.0.1:{fake.port}")
+    monkeypatch.setenv("IDLE_HANDS_KEY", "secret")
+    monkeypatch.delenv("IDLE_HANDS_CONTAINER", raising=False)
+    monkeypatch.setattr(gpu_turn, "RECONNECT", 0.2)
+    yield fake
+    fake.close()
+
+
+# -- taking turns -------------------------------------------------------------------
 
 def test_calls_go_straight_through_without_a_hold(ollama):
     assert PCTurn().post(ollama.url, json={}).json()["response"] == "answer 1"
 
 
-def test_a_call_waits_for_go(ollama):
+def test_a_whole_turn(ollama, idle_hands):
     turn = PCTurn()
     hold, log = _hold(turn)
-    assert hold.waiting() == NO_HELPER
+    ollama.slow = 1
     call = _Post(turn, ollama.url)
-    assert turn.report(False) == {"wanted": True, "stopped": True, "model": "big"}
-    assert hold.waiting() == NO_TURN
+    _until(lambda: idle_hands.asked)
+    assert idle_hands.asked == [{"key": "secret", "name": "Vod2Shorts", "uses": "gpu", "ollama": "big"}]
+    _until(lambda: hold.waiting() == NO_TURN)
     time.sleep(0.3)
     assert ollama.asked == 0
-    turn.report(True)
+
+    idle_hands.say("go")
+    _until(lambda: ollama.asked == 1)
+    assert hold.waiting() == ""
+    began = time.monotonic()
+    idle_hands.say("pause")
+    _until(lambda: idle_hands.heard == ["paused"])
+    assert time.monotonic() - began < 2      # not when the model felt like answering
+    time.sleep(0.4)
+    assert ollama.asked == 1 and call.is_alive() and hold.waiting() == NO_TURN
+
+    idle_hands.say("resume")
     call.join(5)
-    assert call.result == "answer 1" and hold.waiting() == ""
-    assert log[-1] == "[PC] Got the PC, carrying on"
+    assert call.result == "answer 2" and log[-1] == "[PC] Got the PC, carrying on"
+    hold.release()
+    _until(lambda: idle_hands.heard[-1] == "closed")
+    _until(lambda: turn._thread is None)
+
+    _hold(turn, model="")                    # a later job gets a new turn
+    _until(lambda: len(idle_hands.asked) == 2)
+    assert "ollama" not in idle_hands.asked[1]
 
 
-def test_a_pause_drops_the_call_and_resume_sends_it_again(ollama):
+def test_answers_pings(idle_hands):
+    _hold(PCTurn())
+    _until(lambda: idle_hands.asked)
+    idle_hands.say("ping")
+    _until(lambda: idle_hands.heard == ["pong"])
+
+
+@pytest.mark.parametrize("how", ["quiet", "hangs up"])
+def test_losing_the_connection_stops_the_work_and_reconnects(ollama, idle_hands, monkeypatch, how):
+    if how == "quiet":
+        monkeypatch.setattr(gpu_turn, "LOST_AFTER", 0.8)
     turn = PCTurn()
     _hold(turn)
     ollama.slow = 1
-    turn.report(True)
     call = _Post(turn, ollama.url)
+    _until(lambda: idle_hands.asked)
+    idle_hands.say("go")
     _until(lambda: ollama.asked == 1)
-    began = time.monotonic()
-    assert turn.report(False)["stopped"] is True
-    assert time.monotonic() - began < 2      # not when the model felt like answering
-    time.sleep(0.3)
-    assert ollama.asked == 1 and call.is_alive()
-    turn.report(True)
+    if how == "hangs up":
+        idle_hands.hang_up()
+    _until(lambda: len(idle_hands.asked) == 2)
+    assert not turn._calls and call.is_alive() and ollama.asked == 1
+    idle_hands.say("go")
     call.join(5)
     assert call.result == "answer 2"
 
 
-def test_a_silent_helper_counts_as_a_pause(ollama, monkeypatch):
-    monkeypatch.setattr(gpu_turn, "LOST_AFTER", 0.6)
+def test_a_refusal_is_shown(idle_hands):
+    hold, _ = _hold(PCTurn())
+    _until(lambda: idle_hands.asked)
+    idle_hands.say("error wrong key")
+    _until(lambda: "wrong key" in hold.waiting())
+
+
+def test_waits_for_the_whisper_container(idle_hands, monkeypatch):
+    monkeypatch.setenv("IDLE_HANDS_CONTAINER", "speaches")
+    ready = threading.Event()
+    monkeypatch.setattr(gpu_turn, "_whisper_answers", ready.is_set)
+    hold, _ = _hold(PCTurn())
+    _until(lambda: idle_hands.asked)
+    assert idle_hands.asked[0]["container"] == "speaches"
+    idle_hands.say("go")
+    time.sleep(0.6)
+    assert hold.waiting() == NO_TURN
+    ready.set()
+    _until(lambda: hold.waiting() == "")
+
+
+def test_no_idle_hands_there(monkeypatch):
+    monkeypatch.setenv("IDLE_HANDS_ADDRESS", "127.0.0.1:9")
     turn = PCTurn()
     hold, _ = _hold(turn)
-    ollama.slow = 1
-    turn.report(True)
-    call = _Post(turn, ollama.url)
-    _until(lambda: ollama.asked == 1)
-    _until(lambda: not turn._calls)
-    assert hold.waiting() == NO_HELPER and call.is_alive()
-    turn.report(True)
-    call.join(5)
-    assert call.result == "answer 2"
+    time.sleep(0.3)
+    assert hold.waiting() == NO_ANSWER
+    hold.release()
+    _until(lambda: turn._thread is None)
 
 
-def test_cancelling_ends_the_wait(ollama):
+def test_cancelling_ends_the_wait(ollama, idle_hands):
     turn, stop = PCTurn(), threading.Event()
     _hold(turn, stop.is_set)
     call = _Post(turn, ollama.url)
+    _until(lambda: idle_hands.asked)
     stop.set()
     call.join(5)
     assert isinstance(call.result, TurnCancelled) and ollama.asked == 0
-    assert turn.report(True)["wanted"] is False
+    _until(lambda: idle_hands.heard == ["closed"])
 
 
-def test_a_real_failure_is_not_repeated():
+def test_a_real_failure_is_not_repeated(idle_hands):
     turn = PCTurn()
     _hold(turn)
-    turn.report(True)
+    _until(lambda: idle_hands.asked)
+    idle_hands.say("go")
     with pytest.raises(requests.ConnectionError):
         turn.post("http://127.0.0.1:9/none", json={}, timeout=2)
 
 
-def test_released_holds_want_nothing():
-    turn = PCTurn()
-    hold, _ = _hold(turn)
-    hold.release()
-    hold.release()
-    assert turn.report(False)["wanted"] is False
+@pytest.mark.parametrize("value, expected", [
+    ("", ""), ("192.168.1.50", "192.168.1.50:6900"), ("pc:7000", "pc:7000")])
+def test_address(monkeypatch, value, expected):
+    monkeypatch.setenv("IDLE_HANDS_ADDRESS", value)
+    assert gpu_turn.address() == expected
 
 
 # -- jobs --------------------------------------------------------------------------
-
-def test_pc_turn_route(client):
-    assert client.post("/api/pc-turn", json={"go": False}).get_json()["wanted"] is False
-    assert client.post("/api/pc-turn", json={"go": "yes"}).status_code == 400
-    assert b"IdleHands.exe" in client.get("/idle_hands_helper.py").data
-
 
 def _job(options):
     web_server._store.update_settings({"llm_enabled": "true", "llm_model": "big:27b", **options})
     return web_server._create_url_job("https://youtu.be/a", "gui-url", {})
 
 
-def test_job_holds_the_pc_only_with_the_setting_on(server, monkeypatch):
+def test_job_holds_the_pc_only_with_the_setting_on(server, idle_hands, monkeypatch):
     monkeypatch.setattr(gpu_turn, "pc", PCTurn())
     monkeypatch.setattr("pipeline.scorer._check_llm_model_available", lambda cfg: True)
     off = _job({})
@@ -186,26 +278,36 @@ def test_job_holds_the_pc_only_with_the_setting_on(server, monkeypatch):
     on = _job({"idle_hands": "true"})
     on.add_progress(3, 7, "Scoring Segments", 65)
     web_server._claim_pc(on)
-    assert gpu_turn.pc.report(False)["model"] == "big:27b"
+    _until(lambda: idle_hands.asked)
+    assert idle_hands.asked[0]["ollama"] == "big:27b"
+    _until(lambda: on.pc_hold.waiting() == NO_TURN)
     assert on.current_progress()["stage_name"] == NO_TURN
     on.release_pc()
     assert on.current_progress()["stage_name"] == "Scoring Segments"
 
 
-def test_whisper_may_be_off_until_the_turn(server, monkeypatch):
+def test_a_job_is_refused_without_the_address_and_key(server, monkeypatch):
+    monkeypatch.setattr("pipeline.scorer._check_llm_model_available", lambda cfg: True)
+    monkeypatch.delenv("IDLE_HANDS_KEY", raising=False)
+    monkeypatch.setenv("IDLE_HANDS_ADDRESS", "pc")
+    with pytest.raises(PipelineError, match="IDLE_HANDS_KEY"):
+        _job({"idle_hands": "true"})
+
+
+def test_whisper_may_be_off_until_the_turn(server, idle_hands, monkeypatch):
     monkeypatch.setenv("WHISPER_URL", "http://127.0.0.1:9")
     monkeypatch.setattr("pipeline.scorer._check_llm_model_available", lambda cfg: True)
     assert _job({"idle_hands": "true"}).config.whisper_url
 
 
-def test_cancel_while_waiting_cancels_the_job(server, monkeypatch):
+def test_cancel_while_waiting_cancels_the_job(server, idle_hands, monkeypatch):
     """The transcriber turns it into an error, but the job wasn't a failure."""
     # The pipeline raises this logger's level; put it back for the other tests
     monkeypatch.setattr(logging.getLogger("pipeline"), "level", logging.getLogger("pipeline").level)
     job = _job_waiting(server, monkeypatch)
     worker = threading.Thread(target=web_server._execute_pipeline, args=(job,), daemon=True)
     worker.start()
-    _until(lambda: job.current_progress() and job.current_progress()["stage_name"] == NO_HELPER)
+    _until(lambda: job.current_progress() and job.current_progress()["stage_name"] == NO_TURN)
     job.cancel_event.set()
     worker.join(5)
     assert job.status == web_server.JobStatus.CANCELLED and job.pc_hold is None
@@ -228,118 +330,3 @@ def _job_waiting(server, monkeypatch):
             raise TranscriptionError(str(exc)) from exc
     monkeypatch.setattr(web_server, "transcribe", transcribe)
     return job
-
-
-# -- the helper, run for real against a stand-in for IdleHands.exe -------------------
-
-IDLE_HANDS = '''
-import os, sys, threading, time
-here = os.path.dirname(os.path.abspath(__file__))
-def note(text):
-    with open(os.path.join(here, "heard.txt"), "a") as fh: fh.write(text + "\\n")
-note("args " + " ".join(sys.argv[1:]))
-def listen():
-    for line in sys.stdin: note(line.strip())
-    note("closed"); os._exit(0)
-threading.Thread(target=listen, daemon=True).start()
-done = 0
-while True:
-    try: words = open(os.path.join(here, "say.txt")).read().split()
-    except OSError: words = []
-    for word in words[done:]: print(word, flush=True)
-    done = len(words); time.sleep(0.05)
-'''
-
-
-def test_helper_end_to_end(server, ollama, tmp_path, monkeypatch):
-    turn = PCTurn()
-    monkeypatch.setattr(gpu_turn, "pc", turn)
-    http = make_server("127.0.0.1", 0, web_server.app, threaded=True)
-    threading.Thread(target=http.serve_forever, daemon=True).start()
-    fake = tmp_path / "fake_idle_hands.py"
-    fake.write_text(IDLE_HANDS)
-    heard = tmp_path / "heard.txt"
-
-    def lines():
-        return heard.read_text().split("\n")[:-1] if heard.exists() else []
-
-    def idle_hands_says(word):
-        with open(tmp_path / "say.txt", "a") as fh:
-            fh.write(word + "\n")
-
-    helper = subprocess.Popen([sys.executable, str(HELPER), f"http://127.0.0.1:{http.server_port}",
-                               "--idle-hands", str(fake)], env={**os.environ, "NO_PROXY": "*"})
-    try:
-        time.sleep(1.5)
-        assert lines() == []                       # nobody wants the GPU
-        hold, _ = _hold(turn, model="big:27b")
-        ollama.slow = 1
-        call = _Post(turn, ollama.url)
-        _until(lambda: lines() == ["args turn --name Vod2Shorts --uses gpu --ollama big:27b"])
-        assert ollama.asked == 0
-
-        idle_hands_says("go")
-        _until(lambda: ollama.asked == 1)
-        idle_hands_says("pause")
-        _until(lambda: lines()[-1] == "paused", 5)
-        assert not turn._calls and call.is_alive()
-        time.sleep(1.5)
-        assert ollama.asked == 1                   # quiet for the whole pause
-
-        idle_hands_says("resume")
-        call.join(8)
-        assert call.result == "answer 2"
-        hold.release()
-        _until(lambda: lines()[-1] == "closed")    # the place goes to the next job
-
-        # A second job gets a new turn
-        (tmp_path / "say.txt").unlink()
-        _hold(turn, model="")
-        _until(lambda: lines()[-1] == "args turn --name Vod2Shorts --uses gpu")
-    finally:
-        helper.kill()
-        helper.wait()
-        http.shutdown()
-
-
-def test_pause_tells_the_server_before_stopping_whisper(monkeypatch):
-    """Otherwise the server sees its call fail and uses up a retry."""
-    import idle_hands_helper as helper
-    done = []
-
-    class Server:
-        def report(self, go):
-            done.append(f"report {go}")
-            return {"wanted": True, "stopped": True, "model": "", }
-
-        def stop(self):
-            done.append("stopped")
-
-    class Turn:
-        model = ""
-
-        def __init__(self, command, model):
-            self.words = iter(["go", "pause", KeyboardInterrupt])
-            self.words = type("Words", (), {"get": self._get, "left": self.words})()
-
-        def _get(self, timeout):
-            word = next(self.words.left)
-            if word is KeyboardInterrupt:
-                raise word
-            return word
-
-        def paused(self):
-            done.append("paused")
-
-        def close(self):
-            pass
-
-    whisper = helper.Whisper("speaches", "http://127.0.0.1:9")
-    monkeypatch.setattr(whisper, "_docker", lambda action: done.append(f"docker {action}"))
-    monkeypatch.setattr(whisper, "ready", lambda: True)
-    monkeypatch.setattr(helper, "Turn", Turn)
-    monkeypatch.setattr(helper, "EVERY", 0)
-    with pytest.raises(KeyboardInterrupt):
-        helper.run(Server(), whisper, ["x"])
-    assert done == ["report False", "docker start", "report True",
-                    "report False", "docker kill", "stopped", "paused", "report False"]

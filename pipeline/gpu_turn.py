@@ -1,10 +1,10 @@
 """Sharing the PC's GPU: LLM and Whisper calls wait for a turn and give way.
 
-Idle Hands decides when the PC's GPU is free, but only programs on that PC can
-reach it. ``idle_hands_helper.py`` runs there, takes the turn, and reports it
-here every second (``PCTurn.report``). While a job holds the GPU, ``post``:
+Idle Hands runs on the PC and decides when its GPU is free. While a job holds
+the GPU, a thread here keeps a connection to it open (one line of text at a
+time, see ``PCTurn._take_turn``) and ``post``:
 
-- waits until the helper says to go,
+- waits until Idle Hands says to go,
 - drops the call when the turn is paused, and sends it again afterwards.
 
 Without a hold (the ``idle_hands`` setting is off, or the command line is
@@ -13,6 +13,9 @@ used), ``post`` is just ``requests.post``.
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 import socket
 import threading
 import time
@@ -23,10 +26,18 @@ from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
-LOST_AFTER = 6.0      # seconds without a report before the turn counts as lost
-STOP_WAIT = 3.0       # how long a pause waits for the dropped calls to end
+from config import default_whisper_url
 
-NO_HELPER = "Waiting for the PC (the Idle Hands helper isn't connected)"
+logger = logging.getLogger(__name__)
+
+PORT = 6900
+LOST_AFTER = 6.0      # seconds without a line (it pings every 2) before the turn counts as lost
+TICK = 0.25           # how often the connection looks up from listening
+RECONNECT = 5.0
+AFTER_REFUSAL = 30.0
+CONTAINER_START = 90.0  # how long the Whisper container may take to answer
+
+NO_ANSWER = "Waiting for the PC (Idle Hands doesn't answer)"
 NO_TURN = "Waiting for the PC to be free"
 
 
@@ -111,14 +122,31 @@ class Hold:
         self._turn.release(self)
 
 
+def address() -> str:
+    """Idle Hands on the PC as host:port, from IDLE_HANDS_ADDRESS ("" if unset)."""
+    host = os.environ.get("IDLE_HANDS_ADDRESS", "").strip().removeprefix("tcp://").rstrip("/")
+    return host if not host or ":" in host else f"{host}:{PORT}"
+
+
+def missing_settings() -> str:
+    """What's not set up for taking turns, in words for the user, or ""."""
+    missing = [name for name in ("IDLE_HANDS_ADDRESS", "IDLE_HANDS_KEY")
+               if not os.environ.get(name, "").strip()]
+    return (f"Sharing the PC with Idle Hands is on, but {' and '.join(missing)} "
+            "isn't set in the server's .env") if missing else ""
+
+
+class _Refused(Exception):
+    """Idle Hands answered ``error REASON``."""
+
+
 class PCTurn:
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock = clock
+    def __init__(self) -> None:
         self._changed = threading.Condition()
         self._calls: set[_Call] = set()
-        self._go = False
-        self._heard = float("-inf")
+        self._why = NO_ANSWER     # why the GPU can't be used now, "" when it can
         self._said = ""
+        self._thread: threading.Thread | None = None
         self.holds: list[Hold] = []
 
     # -- jobs --------------------------------------------------------------
@@ -130,6 +158,11 @@ class PCTurn:
         with self._changed:
             self.holds.append(hold)
             self._said = ""
+            if self._thread is None:
+                self._why = NO_ANSWER
+                self._thread = threading.Thread(target=self._run, daemon=True, name="idle-hands")
+                self._thread.start()
+            self._changed.notify_all()
         return hold
 
     def release(self, hold: Hold) -> None:
@@ -140,12 +173,7 @@ class PCTurn:
 
     def waiting(self) -> str:
         with self._changed:
-            return self._waiting()
-
-    def _waiting(self) -> str:
-        if self._clock() - self._heard > LOST_AFTER:
-            return NO_HELPER
-        return "" if self._go else NO_TURN
+            return self._why
 
     def post(self, url: str, **kwargs) -> requests.Response:
         """``requests.post``, but only during a turn. Sent again after a pause.
@@ -158,8 +186,6 @@ class PCTurn:
             call = self._start_call()
             if call is None:
                 return requests.post(url, **kwargs)
-            watcher = threading.Thread(target=self._watch, args=(call,), daemon=True)
-            watcher.start()
             try:
                 response = call.post(url, **kwargs)
                 if not call.dropped:
@@ -178,22 +204,13 @@ class PCTurn:
             while self.holds:
                 if all(h.cancelled() for h in self.holds):
                     raise TurnCancelled("Cancelled while waiting for the PC")
-                why = self._waiting()
-                self._tell(why)
-                if not why:
+                self._tell(self._why)
+                if not self._why:
                     call = _Call()
                     self._calls.add(call)
                     return call
                 self._changed.wait(0.5)
         return None
-
-    def _watch(self, call: _Call) -> None:
-        """Drop *call* if the helper goes quiet while it runs."""
-        with self._changed:
-            while call in self._calls and not call.dropped:
-                if self._waiting():
-                    call.drop()
-                self._changed.wait(0.5)
 
     def _tell(self, why: str) -> None:
         if why != self._said:
@@ -201,25 +218,113 @@ class PCTurn:
             for hold in self.holds:
                 hold.log(f"[PC] {why or 'Got the PC, carrying on'}")
 
-    # -- the helper --------------------------------------------------------
+    # -- the connection to Idle Hands ----------------------------------------
 
-    def report(self, go: bool) -> dict:
-        """What the helper sends every second. *go*: may the GPU be used?
-
-        ``stopped`` in the answer means nothing of ours is running on the PC,
-        so the helper may tell Idle Hands it has paused.
-        """
+    def _allow(self) -> None:
         with self._changed:
-            self._heard = self._clock()
-            self._go = go
-            if not go:
-                for call in self._calls:
-                    call.drop()
-                self._changed.wait_for(lambda: not self._calls, STOP_WAIT)
+            self._why = ""
             self._changed.notify_all()
+
+    def _stop(self, why: str) -> None:
+        """Drop every call. Returns once none is running on the PC any more."""
+        with self._changed:
+            self._why = why
+            for call in self._calls:
+                call.drop()
+            self._changed.notify_all()
+            self._changed.wait_for(lambda: not self._calls)
+
+    def _wanted(self) -> str | None:
+        """The Ollama model of the waiting jobs ("" for none), or None without jobs."""
+        with self._changed:
             holds = [h for h in self.holds if not h.cancelled()]
-            return {"wanted": bool(holds), "stopped": not self._calls,
-                    "model": next((h.model for h in holds if h.model), "")}
+            return next((h.model for h in holds if h.model), "") if holds else None
+
+    def _run(self) -> None:
+        """Keep taking turns until no job needs the PC."""
+        pause = 0.0
+        while True:
+            with self._changed:
+                if pause:
+                    self._changed.wait_for(lambda: not self.holds, pause)
+                if not self.holds:
+                    self._thread = None
+                    return
+            pause = TICK
+            model = self._wanted()
+            if model is None:
+                continue
+            try:
+                self._take_turn(model)
+            except _Refused as exc:
+                logger.warning("[PC] Idle Hands refused the turn: %s", exc)
+                self._stop(f"Waiting for the PC (Idle Hands said: {exc})")
+                pause = AFTER_REFUSAL
+            except (OSError, ValueError) as exc:
+                logger.warning("[PC] No connection to Idle Hands at %s: %s", address(), exc)
+                self._stop(NO_ANSWER)
+                pause = RECONNECT
+            except Exception:  # noqa: BLE001 - jobs would wait forever without this thread
+                logger.exception("[PC] The connection to Idle Hands broke")
+                self._stop(NO_ANSWER)
+                pause = RECONNECT
+
+    def _take_turn(self, model: str) -> None:
+        """One turn: ask, follow ``go``/``pause``/``resume``, then hang up.
+
+        Raises:
+            _Refused: a wrong key or a request it doesn't accept.
+            OSError: it can't be reached, hung up or went quiet.
+        """
+        host, _, port = address().rpartition(":")
+        ask = {"key": os.environ.get("IDLE_HANDS_KEY", "").strip(), "name": "Vod2Shorts", "uses": "gpu"}
+        container = os.environ.get("IDLE_HANDS_CONTAINER", "").strip()
+        if model:
+            ask["ollama"] = model
+        if container:
+            ask["container"] = container
+        with socket.create_connection((host, int(port)), timeout=5) as sock:
+            sock.sendall((json.dumps(ask) + "\n").encode())
+            sock.settimeout(TICK)
+            self._stop(NO_TURN)
+            heard, rest = time.monotonic(), b""
+            go, starting = False, 0.0      # starting: when to stop waiting for the container
+            while self._wanted() == model:
+                try:
+                    data = sock.recv(4096)
+                    if not data:
+                        raise ConnectionError("it hung up")
+                    heard = time.monotonic()
+                    rest += data
+                except TimeoutError:
+                    if time.monotonic() - heard > LOST_AFTER:
+                        raise ConnectionError("it went quiet") from None
+                *lines, rest = rest.split(b"\n")
+                for line in lines:
+                    word, _, detail = line.decode("utf-8", "replace").strip().partition(" ")
+                    if word == "ping":
+                        sock.sendall(b"pong\n")
+                    elif word in ("go", "resume"):
+                        go = True
+                        starting = time.monotonic() + CONTAINER_START if container else 0.0
+                    elif word == "pause":
+                        go = False
+                        self._stop(NO_TURN)
+                        sock.sendall(b"paused\n")
+                    elif word == "error":
+                        raise _Refused(detail or "no reason given")
+                if go and self._why and (not starting or time.monotonic() > starting
+                                         or _whisper_answers()):
+                    self._allow()
+            self._stop(NO_TURN)
+
+
+def _whisper_answers() -> bool:
+    url = default_whisper_url()
+    try:
+        return not url or requests.get(f"{url}/v1/models", timeout=1).status_code < 500
+    except requests.RequestException:
+        return False
 
 
 pc = PCTurn()

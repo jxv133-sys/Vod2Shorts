@@ -11,7 +11,7 @@ const HINTS = {
   whisper_model: 'Bigger is slower and more accurate.',
   language: '“auto”, or a 2-letter code like en.',
   edit_style: 'Clean adds cuts, a cold open and zooms. Hype also adds shake and a boom.',
-  idle_hands: 'Jobs use the PC’s GPU only when Idle Hands gives them a turn. Needs the helper running on that PC; see the README.',
+  idle_hands: 'Jobs use the PC’s GPU only when Idle Hands gives them a turn.',
   llm_enabled: 'The LLM picks between clips, sets the cuts and writes the text.',
 };
 const NAMES = { true: 'On', false: 'Off', off: 'Captions only', clean: 'Clean', hype: 'Hype' };
@@ -55,7 +55,9 @@ export async function open(root) {
       h('p', {}, 'Ollama address: ', h('code', {}, endpoints.ollama || 'not set'), ' ',
         h('span', { class: 'dim' }, 'Change it with OLLAMA_HOST in the server’s .env file.')),
       h('p', {}, 'Transcription: ', endpoints.whisper ? h('code', {}, endpoints.whisper) : 'on the server’s own CPU', ' ',
-        h('span', { class: 'dim' }, 'Use a GPU machine by setting WHISPER_URL in .env.'))),
+        h('span', { class: 'dim' }, 'Use a GPU machine by setting WHISPER_URL in .env.')),
+      h('p', {}, 'Idle Hands: ', endpoints.idle_hands ? h('code', {}, endpoints.idle_hands) : 'not set', ' ',
+        h('span', { class: 'dim' }, 'Set IDLE_HANDS_ADDRESS and IDLE_HANDS_KEY in .env to share the PC.'))),
     advanced());
 
   api.models().then(({ models: found, error }) => {
