@@ -178,7 +178,7 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
             "error": job.error,
             "video_title": job.video_title,
             "source_url": job.source_url,
-            "progress": job.progress,
+            "progress": job.current_progress(),
             "queue_position": _queue_position(job),
             "created_at": job.created_at,
             "finished_at": job.finished_at,
@@ -191,7 +191,7 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
     def _brief(job) -> dict:
         return {"job_id": job.job_id, "status": _status(job), "video_title": job.video_title,
                 "source_url": job.source_url, "source": job.source,
-                "queue_position": _queue_position(job), "progress": job.progress,
+                "queue_position": _queue_position(job), "progress": job.current_progress(),
                 "discord_channel_id": job.discord_channel_id}
 
     def _body() -> dict:

@@ -57,7 +57,7 @@ from pipeline.report_generator import generate_report
 from pipeline.scorer import score_segments
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
-from pipeline import whisper_server
+from pipeline import gpu_turn, whisper_server
 from pipeline.models import Clip, FacecamRegion, Transcript
 from pipeline.clip_picker import Loudness, pick_clips, transcript_words
 from pipeline.edit_plan import EditPlan, build_plan
@@ -133,6 +133,8 @@ class Job:
     clips_posted: bool = False
     # Jobs started together from the web GUI share one
     batch_id: str = ""
+    # The job's claim on the PC's GPU, with the idle_hands setting on
+    pc_hold: gpu_turn.Hold | None = None
     # Cancellation signal — set this event to request cancellation
     cancel_event: threading.Event = field(default_factory=threading.Event)
     # SSE subscribers: each is a queue.Queue that receives log-line strings
@@ -166,6 +168,18 @@ class Job:
                 q.put_nowait(sentinel)
             except queue.Full:
                 pass
+
+    def current_progress(self) -> dict | None:
+        """``progress``, saying so while the job waits for the PC."""
+        waiting = self.pc_hold.waiting() if self.pc_hold else ""
+        if waiting and self.progress:
+            return {**self.progress, "stage_name": waiting}
+        return self.progress
+
+    def release_pc(self) -> None:
+        if self.pc_hold:
+            self.pc_hold.release()
+            self.pc_hold = None
 
     def add_llm_progress(self, current: int, total: int) -> None:
         """Emit an LLM scoring progress event to all SSE subscribers."""
@@ -994,6 +1008,7 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
     cfg.language = settings["language"]
     cfg.llm_enabled = bool(settings["llm_enabled"])
     cfg.llm_model = settings["llm_model"]
+    cfg.idle_hands = bool(settings["idle_hands"])
     # The picker already cuts tightly, and the Short carries the captions; the
     # original stays clean for anyone who wants to edit it by hand.
     cfg.trim_silence = False
@@ -1014,7 +1029,8 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
                 f"LLM model '{cfg.llm_model}' isn't available at {cfg.llm_endpoint} "
                 f"(set OLLAMA_HOST). On the Ollama server run: ollama pull {cfg.llm_model}")
 
-    if cfg.whisper_url and not whisper_server.reachable(cfg.whisper_url):
+    # With Idle Hands the helper only runs the Whisper server during a turn
+    if cfg.whisper_url and not cfg.idle_hands and not whisper_server.reachable(cfg.whisper_url):
         shutil.rmtree(cfg.work_dir, ignore_errors=True)
         raise PipelineError(whisper_server.unreachable_message(cfg.whisper_url))
 
@@ -1042,6 +1058,13 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
     _persist(job)
     threading.Thread(target=_run_pipeline_for_job, args=(job,), daemon=True).start()
     return job
+
+
+def _claim_pc(job: Job) -> None:
+    """Ask for the PC's GPU until ``job.release_pc()``, with idle_hands on."""
+    if job.config.idle_hands and job.pc_hold is None:
+        job.pc_hold = gpu_turn.pc.hold(job.config.llm_model if job.config.llm_enabled else "",
+                                       job.cancel_event.is_set, job.add_log)
 
 
 def _execute_pipeline(job: Job) -> None:
@@ -1087,6 +1110,8 @@ def _execute_pipeline(job: Job) -> None:
             raise _CancelledError()
         job.add_progress(2, total_stages, "Transcription", 10)
         log("[Transcriber] Starting...")
+        if job.config.whisper_url:
+            _claim_pc(job)
         t0 = time.time()
         
         # Define progress callback for transcription
@@ -1107,6 +1132,10 @@ def _execute_pipeline(job: Job) -> None:
             raise _CancelledError()
         job.add_progress(3, total_stages, "Scoring Segments", 65)
         log("[Scorer] Starting...")
+        if job.config.llm_enabled:
+            _claim_pc(job)
+        else:
+            job.release_pc()
         t0 = time.time()
 
         def llm_progress_callback(current: int, total: int) -> None:
@@ -1130,6 +1159,7 @@ def _execute_pipeline(job: Job) -> None:
         job.job_config_options["video_duration"] = video_duration
         clips = pick_clips(job.config, scored_segments, transcript, video_duration, wav_path,
                            progress=llm_progress_callback, cancelled=job.cancel_event.is_set)
+        job.release_pc()
         if job.cancel_event.is_set():
             raise _CancelledError()
         log(f"[ClipSelector] Done in {time.time() - t0:.1f}s — {len(clips)} clip(s) selected")
@@ -1231,14 +1261,17 @@ def _execute_pipeline(job: Job) -> None:
         job.error = "Cancelled by user"
         log(f"[Job {job.job_id[:8]}] ✗ Job cancelled")
     except PipelineError as exc:
-        job.error = str(exc)
-        job.status = JobStatus.FAILED
+        cancelled = job.cancel_event.is_set()
+        job.error = "Cancelled by user" if cancelled else str(exc)
+        job.status = JobStatus.CANCELLED if cancelled else JobStatus.FAILED
         log(f"[Job {job.job_id[:8]}] ✗ Pipeline error: {exc}")
     except Exception as exc:
         job.error = f"Unexpected error: {exc}"
         job.status = JobStatus.FAILED
         log(f"[Job {job.job_id[:8]}] ✗ Unexpected error: {exc}")
     finally:
+        job.release_pc()
+
         # Remove the per-job logging handler
         pipeline_logger.removeHandler(handler)
 
@@ -1289,6 +1322,22 @@ def web_assets(folder: str, filename: str):
     # max_age=0: browsers check for a new version, so an update shows at once
     return send_from_directory(str(WEB_DIR / folder), filename, max_age=0,
                                mimetype=types.get(os.path.splitext(filename)[1]))
+
+
+@app.get("/idle_hands_helper.py")
+def idle_hands_helper():
+    """The helper to run on the PC, so it can be fetched without the repository."""
+    return send_from_directory(str(Path(__file__).parent), "idle_hands_helper.py",
+                               mimetype="text/plain", max_age=0)
+
+
+@app.post("/api/pc-turn")
+def pc_turn():
+    """The helper's once-a-second report; answers whether a job wants the PC."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("go"), bool):
+        return jsonify({"error": "Send {\"go\": true or false}"}), 400
+    return jsonify(gpu_turn.pc.report(body["go"]))
 
 
 @app.route("/mini-editor")
@@ -3072,7 +3121,7 @@ def _job_detail(job: Job) -> dict:
         "format_to_vertical_available": format_to_vertical_available,
         "source_url": job.source_url,
         "video_title": job.video_title,
-        "progress": job.progress,
+        "progress": job.current_progress(),
     }
 
 

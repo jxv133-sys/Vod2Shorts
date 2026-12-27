@@ -5,12 +5,13 @@ import { act, field, h, select, toast } from '../util.js';
 const LABELS = {
   top_n: 'Clips per VOD', whisper_model: 'Transcription model', language: 'Spoken language',
   llm_enabled: 'LLM judging', llm_model: 'LLM model', download_quality: 'Video quality',
-  edit_style: 'Editing', cache_days: 'Days to keep VODs and unreviewed Discord clips',
+  edit_style: 'Editing', idle_hands: 'Share the PC with Idle Hands', cache_days: 'Days to keep VODs and unreviewed Discord clips',
 };
 const HINTS = {
   whisper_model: 'Bigger is slower and more accurate.',
   language: '“auto”, or a 2-letter code like en.',
   edit_style: 'Clean adds cuts, a cold open and zooms. Hype also adds shake and a boom.',
+  idle_hands: 'Jobs use the PC’s GPU only when Idle Hands gives them a turn. Needs the helper running on that PC; see the README.',
   llm_enabled: 'The LLM picks between clips, sets the cuts and writes the text.',
 };
 const NAMES = { true: 'On', false: 'Off', off: 'Captions only', clean: 'Clean', hype: 'Hype' };

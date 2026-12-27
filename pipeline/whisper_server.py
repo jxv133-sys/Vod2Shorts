@@ -13,6 +13,7 @@ import wave
 import numpy as np
 import requests
 
+from pipeline import gpu_turn
 from pipeline.exceptions import TranscriptionError
 from pipeline.models import Segment, WordTimestamp
 
@@ -122,7 +123,9 @@ def _send(url: str, model: str, language: str, audio: bytes) -> dict:
 def _post(url: str, address: str, **kwargs) -> requests.Response:
     for attempt in range(1, TRIES + 1):
         try:
-            return requests.post(address, timeout=TIMEOUT, **kwargs)
+            return gpu_turn.post(address, timeout=TIMEOUT, **kwargs)
+        except gpu_turn.TurnCancelled as exc:
+            raise TranscriptionError(str(exc)) from exc
         except requests.ReadTimeout as exc:
             raise TranscriptionError(f"The Whisper server at {url} took too long to answer") from exc
         except requests.RequestException as exc:

@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "llm_model": "llama3.2:1b",
     "download_quality": 720,
     "edit_style": "clean",
+    "idle_hands": False,
     "cache_days": 10,
 }
 
@@ -34,6 +35,7 @@ SETTING_CHOICES: dict[str, list[str] | None] = {
     "llm_model": None,
     "download_quality": [str(q) for q in DOWNLOAD_QUALITIES],
     "edit_style": EDIT_STYLES,
+    "idle_hands": ["true", "false"],
     "cache_days": None,
 }
 
@@ -45,6 +47,7 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     "llm_model": "Ollama model name (must be pulled on that server)",
     "download_quality": "Max download resolution",
     "edit_style": "Editing: off (captions only), clean (cuts, cold opens, zooms) or hype (adds shake and boom)",
+    "idle_hands": "Take turns for the PC's GPU with Idle Hands (needs idle_hands_helper.py running on that PC)",
     "cache_days": "Days to keep downloaded VODs and unreviewed clips (1–60)",
 }
 
@@ -93,7 +96,7 @@ def validate_setting(key: str, raw: Any) -> Any:
         if value not in DOWNLOAD_QUALITIES:
             raise ValueError(f"download_quality must be one of {', '.join(map(str, DOWNLOAD_QUALITIES))}")
         return value
-    if key == "llm_enabled":
+    if key in ("llm_enabled", "idle_hands"):
         return _bool(key, raw)
     if key == "whisper_model":
         value = str(raw).strip().lower()

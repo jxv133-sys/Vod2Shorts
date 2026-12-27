@@ -20,6 +20,7 @@ import requests
 import scipy.io.wavfile
 
 from config import Config
+from pipeline import gpu_turn
 from pipeline.exceptions import LLMScoringError
 from pipeline.models import LLMMetadata, ScoredSegment, Segment, Transcript
 
@@ -800,7 +801,7 @@ def _call_llm(config: Config, prompt: str) -> str:
 
     # Large models with several requests queued can take minutes
     try:
-        response = requests.post(config.llm_endpoint, json=payload, timeout=180)
+        response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=180)
     except requests.ConnectionError as exc:
         raise LLMScoringError(
             f"LLM endpoint unreachable at {config.llm_endpoint!r}: {exc}"
@@ -808,7 +809,7 @@ def _call_llm(config: Config, prompt: str) -> str:
     except requests.Timeout:
         logger.warning("[Scorer] LLM call timed out after 180s, retrying (attempt 2/2)…")
         try:
-            response = requests.post(config.llm_endpoint, json=payload, timeout=180)
+            response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=180)
         except (requests.ConnectionError, requests.Timeout) as exc:
             raise LLMScoringError(
                 f"LLM endpoint unreachable at {config.llm_endpoint!r}: {exc}"

@@ -46,6 +46,7 @@ class Config:
 
     # LLM (optional)
     llm_enabled: bool = False
+    idle_hands: bool = False            # web jobs take turns for the PC's GPU (pipeline/gpu_turn.py)
     llm_endpoint: str = field(default_factory=_default_llm_endpoint)
     llm_model: str = "llama3"
     # Maximum number of candidate windows sent to the LLM.

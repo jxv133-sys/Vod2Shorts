@@ -43,6 +43,8 @@ def _call_llm_for_hook(llm_endpoint: str, llm_model: str, text: str) -> tuple[fl
     """
     import requests
 
+    from pipeline import gpu_turn
+
     # Minimal prompt — small models handle single-value output far better
     # than multi-field JSON. We ask for one integer and nothing else.
     prompt = (
@@ -54,7 +56,7 @@ def _call_llm_for_hook(llm_endpoint: str, llm_model: str, text: str) -> tuple[fl
 
     try:
         payload = {"model": llm_model, "prompt": prompt, "stream": False}
-        response = requests.post(llm_endpoint, json=payload, timeout=30)
+        response = gpu_turn.post(llm_endpoint, json=payload, timeout=30)
         response_data = response.json()
         raw_response = str(response_data.get("response", "")).strip()
 
