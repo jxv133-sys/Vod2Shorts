@@ -1,8 +1,7 @@
-version: "3.9"
-
 services:
   app:
     build: .
+    image: vod2shorts
     ports:
       - "6800:6800"
     volumes:
@@ -35,7 +34,7 @@ services:
 
   # Discord bot: starts jobs and reviews clips through the app's API
   bot:
-    build: .
+    image: vod2shorts   # built by app
     command: ["python3", "-m", "bot"]
     env_file:
       - path: .env

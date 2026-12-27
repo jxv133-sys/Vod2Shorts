@@ -333,6 +333,13 @@ To rebuild after code changes:
 docker compose up -d --build
 ```
 
+If downloads from YouTube or Twitch start failing, get the newest yt-dlp. This
+updates only that:
+
+```bash
+docker compose build --build-arg YTDLP_REFRESH=$(date +%F) && docker compose up -d
+```
+
 ---
 
 ## LLM scoring server
