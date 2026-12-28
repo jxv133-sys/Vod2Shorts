@@ -45,6 +45,21 @@ def clean_hashtags(value) -> list[str]:
     return tags[:MAX_HASHTAGS]
 
 
+def game_tag(game: str) -> str:
+    """The hashtag for a game: "Red Dead Redemption 2" → "#reddeadredemption2"."""
+    return "".join(clean_hashtags([game.replace("#", "")])).lower()
+
+
+def with_game(hashtags: list[str] | None, game: str, old: str = "") -> list[str] | None:
+    """*hashtags* with *game*'s first, in place of the *old* game's."""
+    tag = game_tag(game)
+    if not tag and not game_tag(old):
+        return hashtags
+    tags = DEFAULT_HASHTAGS if hashtags is None else hashtags
+    rest = [t for t in tags if t.lower() not in (tag, game_tag(old))]
+    return ([tag] if tag else []) + rest[:MAX_HASHTAGS - bool(tag)]
+
+
 def clean_changes(changes: dict) -> dict:
     """Cleaned values for an edit of some of the three fields.
 

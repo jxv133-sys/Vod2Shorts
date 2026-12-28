@@ -400,7 +400,7 @@ def _overlaps(a: Clip, b: Clip) -> bool:
 
 
 def _write_texts(clips: list[Clip], words: list[WordTimestamp], config: Config,
-                 video_title: str, cancelled: Callable[[], bool]) -> None:
+                 video_title: str, cancelled: Callable[[], bool], game: str = "") -> None:
     """Title, description, hashtags and caption for each clip, one after the other so
     that each can differ from the ones before."""
     used: list[str] = []
@@ -413,7 +413,7 @@ def _write_texts(clips: list[Clip], words: list[WordTimestamp], config: Config,
             continue
         for last_try in (False, True):
             try:
-                text = write_text(config, said, clip.judgement.reason, video_title, used)
+                text = write_text(config, said, clip.judgement.reason, video_title, used, game)
                 break
             except LLMScoringError as exc:
                 logger.warning("[Picker] Couldn't write a title for the clip at %.0fs: %s", clip.start, exc)
@@ -432,7 +432,8 @@ def _write_texts(clips: list[Clip], words: list[WordTimestamp], config: Config,
 def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript: Transcript,
                video_duration: float, wav_path: str | None = None,
                progress: Callable[[int, int], None] | None = None,
-               cancelled: Callable[[], bool] = lambda: False, video_title: str = "") -> list[Clip]:
+               cancelled: Callable[[], bool] = lambda: False, video_title: str = "",
+               game: str = "") -> list[Clip]:
     """The clips to make, best first. May return fewer than ``top_n_clips``.
 
     ``progress(done, total)`` is called as the LLM judges candidates;
@@ -507,7 +508,7 @@ def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript:
                                 if s.segment.end > clip.start and s.segment.start < clip.end
                                 ] or clip.segment_indices
     if config.llm_enabled:
-        _write_texts(chosen, words, config, video_title, cancelled)
+        _write_texts(chosen, words, config, video_title, cancelled, game)
     if len(chosen) < config.top_n_clips:
         logger.info("[Picker] Only %d of %d clip(s) were good enough", len(chosen), config.top_n_clips)
     for clip in chosen:

@@ -79,7 +79,7 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
             "clip_id": clip.get("clip_id", ""), "job_id": job.job_id,
             "video_title": job.video_title or os.path.basename(job.video_path) or job.source_url,
             "video_duration": _float(job.job_config_options.get("video_duration")),
-            "job_created_at": job.created_at, "rank": clip.get("rank", 0),
+            "game": job.game, "job_created_at": job.created_at, "rank": clip.get("rank", 0),
             "start": start, "end": end, "score": _float(clip.get("score")),
             "duration": _float(clip.get("short_duration")) or round(end - start, 2),
             **text_fields(clip, job.video_title),
@@ -216,6 +216,8 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
                 output_dir=saved.get("output_dir") or "", **video)
         except PipelineError as exc:
             return _error(str(exc), 400)
+        job.game = old.game  # it may have been corrected
+        server._persist(job)
         if old.source != "discord" and not old.result_clips:
             server.forget_job(job_id)
         return jsonify(_job_view(job)), 201
@@ -249,6 +251,18 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         except KeyError:
             return _error("That clip is gone", 404)
         return jsonify(_clip_view(job, clip))
+
+    @bp.post("/clips/<clip_id>/game")
+    def set_game(clip_id):
+        """Set the game of this clip's VOD; answers with all of the VOD's clips."""
+        try:
+            job = server.set_vod_game(clip_id, str(_body().get("game") or ""))
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except KeyError:
+            return _error("That clip is gone", 404)
+        times = server.uploads.times() if server.uploads else {}
+        return jsonify({"clips": [_clip_view(job, c, times) for c in list(job.result_clips)]})
 
     @bp.post("/clips/<clip_id>/review")
     def review(clip_id):

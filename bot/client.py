@@ -754,6 +754,35 @@ def build_client(config: BotConfig) -> VodBot:
             return
         await interaction.response.send_modal(EditClipModal(client, current))
 
+    async def vod_choices(interaction: discord.Interaction, current: str) -> list:
+        """VODs with clips, each standing for one of its clips; in a thread, its own."""
+        try:
+            clips = await api().all_clips()
+        except ApiError:
+            return []
+        clips = [c for c in clips if c.get("thread_id") == str(interaction.channel_id)] or clips
+        vods = {}
+        for c in clips:
+            vods.setdefault(c["job_id"], (c.get("video_title") or "Untitled VOD", c["clip_id"]))
+        return [app_commands.Choice(name=title[:100], value=clip_id) for title, clip_id in vods.values()
+                if current.lower() in title.lower()][:25]
+
+    @app_commands.command(name="game", description="Correct a VOD's game; its hashtag goes on every clip")
+    @app_commands.describe(vod="The VOD", name="The game's name, or “none” to take the hashtag off")
+    @app_commands.autocomplete(vod=vod_choices)
+    async def game(interaction: discord.Interaction, vod: str, name: str) -> None:
+        async def text():
+            wanted = "" if name.strip().lower() == "none" else name
+            try:
+                saved = await api().set_game(vod.strip() or "-", wanted)
+            except ApiError as exc:
+                return "❌ No such VOD — pick one from the list." if exc.status in (404, 405) \
+                    else f"❌ {exc.message}"
+            await client.sync_soon()
+            done = f"is **{saved['game']}** ({saved['tag']})" if saved["game"] else "has no game now"
+            return f"🎮 {saved['video_title']} {done}"
+        await _deferred(interaction, text)
+
     @app_commands.command(name="upload", description="Upload a clip to YouTube when its turn comes")
     @app_commands.describe(clip="The clip to upload")
     @app_commands.autocomplete(clip=clip_choices)
@@ -803,6 +832,6 @@ def build_client(config: BotConfig) -> VodBot:
     async def tags_remove(interaction: discord.Interaction, clip: str, tags: str) -> None:
         await _change_tags(interaction, clip, tags, add=False)
 
-    for command in (clip, edit, tags_group, upload, uploads, jobs, cancel, settings_group, cache):
+    for command in (clip, edit, tags_group, game, upload, uploads, jobs, cancel, settings_group, cache):
         client.tree.add_command(command, guild=guild)
     return client

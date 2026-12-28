@@ -191,6 +191,9 @@ It has four pages:
   play. A discarded clip's files are deleted after an hour; Undo works until
   then. Under **More** you can mark where the facecam is, make the Short again,
   or download the original clip.
+  **Game** is worked out from the VOD's title (with the LLM on, or when an earlier
+  VOD had the same game) and its hashtag goes first on every clip. Correcting it
+  changes all of that VOD's clips that aren't uploaded yet.
 - **Ready:** the kept clips. Download all of them, or the ones you select, as a
   zip with a folder per clip:
 
@@ -255,6 +258,7 @@ playlists and Twitch clips are refused with a reason.
 | `/clip link: [clips] [quality] [llm]` | Start a job per link (up to 10); the options override the settings for this run |
 | `/clip cached: [clips] [quality] [llm]` | Start a job from a VOD that's already downloaded (pick it from the list), with no download |
 | `/edit clip:` | Edit a clip's title, description and hashtags in a form |
+| `/game vod: name:` | Correct a VOD's game; its hashtag goes on every clip (`none` takes it off) |
 | `/upload clip:` | Put a clip in the YouTube upload queue (same as the Upload button under it) |
 | `/uploads` | What waits to go up on YouTube, and when |
 | `/tags add clip: tags:` / `/tags remove clip: tags:` | Add or remove hashtags |

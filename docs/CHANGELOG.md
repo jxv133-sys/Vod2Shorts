@@ -7,6 +7,8 @@
   puts a Short in a queue that goes up a few a day, evenly spread over the hours
   you choose (`uploads_per_day`, `upload_hours`, `time_zone`,
   `upload_privacy`, `uploads_paused`). `/uploads` shows the queue.
+- **The game's hashtag on every clip:** the LLM works the game out from the VOD's
+  title. Correct it per VOD in Review or with `/game`.
 - **New clip picking:** clips start and end on whole sentences around a real
   peak. With the LLM on, it judges whole clips on hook, payoff and whether
   they make sense alone, then writes the text.

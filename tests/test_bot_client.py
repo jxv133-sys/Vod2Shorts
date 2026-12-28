@@ -14,7 +14,7 @@ CFG = BotConfig(token="t", guild_id=1234, api_url="http://app:6800", api_token="
 def test_build_client_registers_commands_for_guild_only():
     client = build_client(CFG)
     guild_cmds = client.tree.get_commands(guild=discord.Object(CFG.guild_id))
-    assert sorted(c.name for c in guild_cmds) == ["cache", "cancel", "clip", "edit", "jobs", "settings", "tags", "upload", "uploads"]
+    assert sorted(c.name for c in guild_cmds) == ["cache", "cancel", "clip", "edit", "game", "jobs", "settings", "tags", "upload", "uploads"]
     assert client.tree.get_commands() == []
 
     settings = next(c for c in guild_cmds if c.name == "settings")

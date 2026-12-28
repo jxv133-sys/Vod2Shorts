@@ -85,8 +85,10 @@ def _tidy_title(value) -> str:
     return title[:-1] if title.endswith(".") and not title.endswith("..") else title
 
 
-def _prompt(said: str, why: str, video_title: str, used: list[str]) -> str:
+def _prompt(said: str, why: str, video_title: str, used: list[str], game: str = "") -> str:
     video = f'\nThe video it comes from is called "{video_title}".' if video_title else ""
+    if game:
+        video += f"\nThe game is {game}."
     examples = "\n".join(f"- clip: {clip}\n  title: {title}" for clip, title in _EXAMPLES)
     before = ("\nThe channel's other clips from this video already have these titles, so word yours "
               "differently:\n" + "\n".join(f"- {t}" for t in used[-8:]) + "\n") if used else ""
@@ -126,13 +128,13 @@ An editor's note on it: {why}
 
 
 def write_text(config: Config, said: str, why: str = "", video_title: str = "",
-               used: list[str] | None = None) -> ClipText:
+               used: list[str] | None = None, game: str = "") -> ClipText:
     """What to post *said* with. ``used`` holds the titles of the clips before it.
 
     Raises:
         LLMScoringError: no usable answer.
     """
-    data = generate_json(config, _prompt(said, why, video_title, used or []), _SCHEMA, TEMPERATURE)
+    data = generate_json(config, _prompt(said, why, video_title, used or [], game), _SCHEMA, TEMPERATURE)
     raw = data.get("titles")
     titles = [_tidy_title(t) for t in raw] if isinstance(raw, list) else []
     try:

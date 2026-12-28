@@ -82,7 +82,7 @@ def test_update_settings_all_or_nothing(tmp_path):
 def _job(job_id="job-1", **kw):
     rec = {
         "id": job_id, "source": "discord", "source_url": "https://youtu.be/x",
-        "video_title": "My VOD", "video_path": "/data/vod_cache/youtube_x.mp4",
+        "video_title": "My VOD", "game": "Forts", "video_path": "/data/vod_cache/youtube_x.mp4",
         "status": "done", "error": "", "created_at": 100.0, "finished_at": 200.0,
         "output_dir": "/out/My_VOD_job1", "config_options": {"top_n": 5},
         "discord_channel_id": "123", "discord_status_message_id": "456",
