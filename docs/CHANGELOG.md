@@ -12,8 +12,9 @@
   `data/sfx/`.
 - **Cold opens only when they make sense:** the LLM picks a whole line that a
   stranger understands, or none. They used to be the 1.8 s around the loudest
-  moment, often half a sentence. Clips also avoid starting mid-sentence, and the
-  generated whoosh is gone (your own `whoosh.wav` still plays).
+  moment, often half a sentence. Clips also avoid starting mid-sentence, and
+  recorded whooshes replace the generated one. Add your own in
+  `data/sfx/whoosh/`.
 - **Faster reruns:** the LLM's scores and the finished pieces of a transcription
   are saved, so only the final judging of clips is done again. First runs are
   faster too: hook detection no longer asks the LLM about lines it then ignores.

@@ -32,8 +32,12 @@ A cold open plays one later line first. The LLM picks it, only whole sentences
 that make sense alone count, and most clips have none. Without an LLM there are
 no cold opens.
 
-There is no sound on the cold open's cut unless you add one. To use your own sounds, put `whoosh.wav` and `boom.wav` (or `.mp3`) in
-`data/sfx/`.
+The cut after a cold open gets a whoosh. Clips take turns between the built-in
+ones and any you put in `data/sfx/whoosh/` (any file name; `.wav`, `.mp3`, `.ogg`,
+`.m4a` or `.flac`). They are all brought to the same loudness, and their loudest
+moment lands on the cut.
+
+To use your own boom, save it as `data/sfx/boom.wav` (or `.mp3`).
 
 ## Requirements
 

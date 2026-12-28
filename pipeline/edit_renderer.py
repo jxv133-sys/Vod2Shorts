@@ -14,7 +14,7 @@ from dataclasses import replace
 from config import Config
 from pipeline.edit_captions import FONT_DIR, build_ass
 from pipeline.edit_plan import EditPlan
-from pipeline.edit_sounds import sound_path
+from pipeline.edit_sounds import make_whoosh, sound_path
 from pipeline.exceptions import ShortsFormattingError
 from pipeline.facecam_relocator import FacecamRelocator
 from pipeline.frame_reformatter import compute_canvas_layout
@@ -185,10 +185,20 @@ def render_plan(plan: EditPlan, source: str, output_path: str, config: Config,
             cmd += ["-ss", f"{max(0.0, a - offset):.3f}", "-t", f"{b - a + 0.5:.3f}", "-i", source]
         sound_inputs = []
         for name, at in plan.sounds:
-            path = sound_path(name, work, config.sfx_dir)
-            if path:
-                sound_inputs.append((len(plan.ranges) + len(sound_inputs), at))
-                cmd += ["-i", path]
+            skip = 0.0
+            if name == "whoosh":
+                # Clips take turns, and a clip made again keeps its whoosh
+                whoosh = make_whoosh(int(plan.ranges[0][0]), work, config.sfx_dir)
+                if whoosh is None:
+                    continue
+                path, loudest = whoosh
+                # The loudest moment lands on the cut
+                at = (plan.flash if plan.flash is not None else at) - loudest
+                skip, at = max(0.0, -at), max(0.0, at)
+            else:
+                path = sound_path(name, work, config.sfx_dir)
+            sound_inputs.append((len(plan.ranges) + len(sound_inputs), at))
+            cmd += ["-ss", f"{skip:.3f}", "-i", path]
         audio = _audio_graph(plan, info, sound_inputs)
         gain = _gain_db([c if c != "error" else "info" for c in cmd],
                         f"{audio};[mixed]loudnorm=print_format=json[measured]") if info["audio"] else 0.0
