@@ -26,7 +26,7 @@ from config import Config
 from pipeline import gpu_turn
 from pipeline.exceptions import TranscriptionError
 from pipeline.models import Segment, WordTimestamp
-from pipeline.whisper_server import audio_pieces
+from pipeline.whisper_server import audio_pieces, save_piece, saved_piece
 
 logger = logging.getLogger(__name__)
 
@@ -106,9 +106,14 @@ def transcribe_on_pc(config: Config, wav_path: str, progress_callback=None) -> l
     script = _script(TRANSCRIBE, MODEL=model, LANGUAGE=config.language, DEVICE="cuda")
     segments: list[Segment] = []
     for offset, audio, done in audio_pieces(wav_path):
-        output = _run({"audio.wav": audio, "transcribe.cmd": script}, "transcribe.cmd",
-                      PIECE_TIMEOUT, gpu_turn.post)
-        segments += read_segments(output, offset)
+        parts = ("pc/" + model, config.language, offset, audio)
+        piece = saved_piece(config, *parts)
+        if piece is None:
+            output = _run({"audio.wav": audio, "transcribe.cmd": script}, "transcribe.cmd",
+                          PIECE_TIMEOUT, gpu_turn.post)
+            piece = read_segments(output, offset)
+            save_piece(config, piece, *parts)
+        segments += piece
         if progress_callback:
             progress_callback(int(10 + 50 * done))
     return segments

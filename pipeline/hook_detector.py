@@ -7,11 +7,12 @@ window approach.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from pipeline import answer_cache
 
 if TYPE_CHECKING:
     from config import Config
@@ -153,6 +154,7 @@ def detect_hooks(
         return []
     
     hooks: list[Hook] = []
+    asked = reused = 0
     
     # Slide window over segments
     for i in range(0, len(segments), stride):
@@ -173,17 +175,27 @@ def detect_hooks(
         start_time = window_segments[0].start
         end_time = window_segments[-1].end
         
-        # Call LLM for hook detection
-        hook_score, hook_type = _call_llm_for_hook(
-            config.llm_endpoint,
-            config.llm_model,
-            window_text
-        )
-        
         # Skip windows with no identifiable hook pattern — these are almost
         # always false positives from small models being overly generous.
-        if hook_type == "none":
+        # This needs no LLM, so it comes before asking it.
+        if _classify_hook_type(window_text) == "none":
             continue
+
+        key = ("hook", config.llm_model, window_text)
+        saved = answer_cache.recall(config, *key)
+        if saved is not None:
+            hook_score, hook_type = saved
+            reused += 1
+        else:
+            hook_score, hook_type = _call_llm_for_hook(
+                config.llm_endpoint,
+                config.llm_model,
+                window_text
+            )
+            asked += 1
+            if hook_type == "none":  # no usable answer; ask again next time
+                continue
+            answer_cache.remember(config, [hook_score, hook_type], *key)
 
         # Only save if above threshold
         if hook_score >= score_threshold:
@@ -199,7 +211,8 @@ def detect_hooks(
                 start_time, end_time, hook_score, hook_type, window_text
             )
     
-    logger.info("Hook detection complete: %d hooks found (threshold=%.2f)", len(hooks), score_threshold)
+    logger.info("Hook detection complete: %d hooks found (threshold=%.2f); asked the LLM %d time(s), "
+                "reused %d earlier answer(s)", len(hooks), score_threshold, asked, reused)
     return hooks
 
 

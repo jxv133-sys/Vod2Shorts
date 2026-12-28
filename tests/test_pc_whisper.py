@@ -129,3 +129,24 @@ def test_silence_is_an_empty_transcript():
 def test_cut_off_output_is_an_error():
     with pytest.raises(TranscriptionError, match="no transcript"):
         read_segments(_printed(SEGMENTS)[:60] + "...</transcript>", 0)
+
+
+def test_a_stopped_transcription_carries_on_where_it_was(tmp_path, pc, monkeypatch, saved_answers):
+    monkeypatch.setattr(whisper_server, "PIECE_SECONDS", 20)
+    monkeypatch.setattr(whisper_server, "SEARCH_SECONDS", 1)
+    wav = _wav(tmp_path / "a.wav", 30)
+    good = pc_whisper._run
+    calls = []
+
+    def broken(files, script, *a):
+        calls.append(script)
+        if script == "transcribe.cmd" and calls.count(script) == 2:
+            raise TranscriptionError("the PC went away")
+        return good(files, script, *a)
+    monkeypatch.setattr(pc_whisper, "_run", broken)
+    with pytest.raises(TranscriptionError):
+        transcribe(_config(tmp_path), wav)
+    result = transcribe(_config(tmp_path), wav)
+    # Two pieces: the first was sent only once
+    assert calls.count("transcribe.cmd") == 3
+    assert [s.start for s in result.segments][:2] == [0, 3] and len(result.segments) == 4

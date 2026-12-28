@@ -14,9 +14,10 @@ from typing import Iterator
 import numpy as np
 import requests
 
-from pipeline import gpu_turn
+from config import Config
+from pipeline import answer_cache, gpu_turn
 from pipeline.exceptions import TranscriptionError
-from pipeline.models import Segment, WordTimestamp
+from pipeline.models import Segment, Transcript, WordTimestamp
 
 logger = logging.getLogger(__name__)
 
@@ -48,16 +49,31 @@ def unreachable_message(url: str) -> str:
             "or clear WHISPER_URL to transcribe on this machine.")
 
 
-def transcribe_on_server(url: str, model: str, language: str, wav_path: str,
-                         progress_callback=None) -> list[Segment]:
+def transcribe_on_server(config: Config, model: str, wav_path: str, progress_callback=None) -> list[Segment]:
     """Transcribe *wav_path* in pieces. Raises TranscriptionError, never falls back."""
+    url, language = config.whisper_url, config.language
     logger.info("[Transcriber] Using the Whisper server at %s, model %s", url, model)
     segments: list[Segment] = []
     for offset, audio, done in audio_pieces(wav_path):
-        segments.extend(_segments(_send(url, model, language, audio), offset))
+        parts = (model, language, offset, audio)
+        piece = saved_piece(config, *parts)
+        if piece is None:
+            piece = _segments(_send(url, model, language, audio), offset)
+            save_piece(config, piece, *parts)
+        segments.extend(piece)
         if progress_callback:
             progress_callback(int(10 + 50 * done))
     return segments
+
+
+def saved_piece(config: Config, *parts) -> list[Segment] | None:
+    """A piece's transcript from an earlier job, which may have stopped halfway."""
+    saved = answer_cache.recall(config, "piece", *parts)
+    return None if saved is None else Transcript.from_dict(saved).segments
+
+
+def save_piece(config: Config, segments: list[Segment], *parts) -> None:
+    answer_cache.remember(config, Transcript(segments).to_dict(), "piece", *parts)
 
 
 def audio_pieces(wav_path: str) -> Iterator[tuple[float, bytes, float]]:

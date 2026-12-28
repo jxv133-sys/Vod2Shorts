@@ -20,7 +20,7 @@ import requests
 import scipy.io.wavfile
 
 from config import Config
-from pipeline import gpu_turn
+from pipeline import answer_cache, gpu_turn
 from pipeline.exceptions import LLMScoringError
 from pipeline.models import LLMMetadata, ScoredSegment, Segment, Transcript
 from pipeline.pitch import pitch_per_window
@@ -764,7 +764,15 @@ def _build_customized_rubric(config: Config) -> str:
     )
 
 
-def _call_llm(config: Config, prompt: str) -> str:
+def _call_llm(config: Config, prompt: str, usable: str = r"\S") -> str:
+    """The LLM's answer to *prompt*, from an earlier run if it's saved.
+
+    Only an answer that matches *usable* is saved, so a bad one is asked for again.
+    """
+    saved = answer_cache.recall(config, "text", config.llm_model, prompt)
+    if saved is not None:
+        logger.info("[Scorer] Reusing the LLM's answer from an earlier run")
+        return saved
     payload = {"model": config.llm_model, "prompt": prompt, "stream": False}
 
     # Large models with several requests queued can take minutes
@@ -792,6 +800,8 @@ def _call_llm(config: Config, prompt: str) -> str:
                 "LLM returned empty response. Status: %d, full response: %r",
                 response.status_code, response_data
             )
+        elif re.search(usable, raw_response):
+            answer_cache.remember(config, raw_response, "text", config.llm_model, prompt)
         return raw_response
     except (ValueError, KeyError, TypeError):
         return response.text
@@ -1108,7 +1118,7 @@ def _score_window_with_llm(
         "TAGS: <5-8 hashtags e.g. #shorts #viral #funny>"
     )
 
-    raw_response = _call_llm(config, prompt)
+    raw_response = _call_llm(config, prompt, usable=r"SCORE:\s*\d")
 
     score_match = re.search(r'SCORE:\s*(10|[1-9])', raw_response)
     if score_match is None:

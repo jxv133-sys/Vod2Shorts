@@ -162,6 +162,7 @@ python3 main.py video.mp4 --llm --llm-model llama3.2:1b
 - Transcription speed depends on CPU — a 10-minute video takes ~3-5 minutes on Apple Silicon with the `base` model (faster-whisper with int8 quantization)
 - Subtitle font uses system fonts (Helvetica/Arial on macOS); falls back to a basic font if none found
 - Transcripts are cached in `~/.cache/local-clipper`, keyed by the audio content, Whisper model and language — re-running the same video skips transcription (`--no-cache` forces a fresh run)
+- The LLM's scores for a video and the finished pieces of a transcription are kept there too, in `answers.db`, for 30 days after their last use. A rerun reuses them, and a stopped transcription carries on from the last finished piece. The final judging of each clip (its cut, intro and title) is always done anew
 
 ---
 
