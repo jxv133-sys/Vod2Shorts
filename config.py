@@ -293,10 +293,8 @@ class Config:
 
     # Facecam detection settings
     facecam_detection_enabled: bool = True
-    # Seconds of clip to sample for cropdetect
-    facecam_sample_duration: float = 10.0
     # Minimum fraction of frame area a pip must occupy to be considered a facecam
-    facecam_min_area_fraction: float = 0.04
+    facecam_min_area_fraction: float = 0.01
     # Maximum fraction of frame area (to exclude full-frame faces / gameplay region)
     facecam_max_area_fraction: float = 0.30
 

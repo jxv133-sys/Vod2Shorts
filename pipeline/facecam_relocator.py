@@ -4,10 +4,8 @@ to reposition it to the top third of the vertical 9:16 canvas."""
 from __future__ import annotations
 
 import logging
-import re
-import subprocess
-from collections import Counter
 
+from pipeline.facecam_finder import find_facecam
 from pipeline.models import FacecamRegion, FilterFragment
 
 logger = logging.getLogger(__name__)
@@ -66,7 +64,7 @@ class FacecamRelocator:
     reposition it to the top third of the vertical 9:16 canvas.
 
     Responsibilities:
-    - Use ffmpeg cropdetect to locate the facecam pip in the source clip.
+    - Locate the facecam pip in the source clip.
     - Classify which corner the pip occupies.
     - Build crop + scale + overlay filter chain for the detected facecam.
     - Provide a blur fallback when no facecam is detected.
@@ -79,101 +77,36 @@ class FacecamRelocator:
         frame_height: int,
         config,
     ) -> FacecamRegion | None:
-        """Probe the clip to find the facecam pip region using ffmpeg cropdetect.
-
-        Runs ffmpeg cropdetect on the first config.facecam_sample_duration seconds
-        of the clip, parses all "crop=W:H:X:Y" patterns from stderr, finds the
-        most frequently reported crop region, validates its area fraction, and
-        classifies its corner.
+        """Find the facecam (see ``pipeline.facecam_finder``).
 
         Args:
             clip_path:    Path to the source clip.
-            frame_width:  Source frame width in pixels.
-            frame_height: Source frame height in pixels.
+            frame_width:  Width in pixels the region is wanted in.
+            frame_height: Height in pixels the region is wanted in.
             config:       Config object with facecam detection settings.
 
         Returns:
-            FacecamRegion if a valid pip is detected, None otherwise.
+            FacecamRegion, or None without a facecam of a sensible size.
         """
-        cmd = [
-            "ffmpeg",
-            "-t", str(config.facecam_sample_duration),
-            "-i", clip_path,
-            "-vf", "cropdetect=24:16:0",
-            "-f", "null",
-            "-",
-        ]
-
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-            )
-            stderr = result.stderr
-        except FileNotFoundError:
-            logger.warning("ffmpeg not found; cannot detect facecam")
+            found = find_facecam(clip_path)
+        except Exception as exc:  # noqa: BLE001 - the Short can be made without it
+            logger.warning("Looking for a facecam failed: %s", exc)
             return None
-        except OSError as exc:
-            logger.warning("ffmpeg subprocess error during cropdetect: %s", exc)
+        if found is None:
+            logger.info("No facecam found")
             return None
-
-        # Parse all "crop=W:H:X:Y" occurrences from stderr
-        crop_pattern = re.compile(r"crop=(\d+):(\d+):(\d+):(\d+)")
-        matches = crop_pattern.findall(stderr)
-
-        if not matches:
-            logger.info("No cropdetect output found; skipping facecam detection")
-            return None
-
-        # Count occurrences of each (W, H, X, Y) tuple
-        crop_counter: Counter = Counter(
-            (int(w), int(h), int(x), int(y)) for w, h, x, y in matches
-        )
-
-        # Find the most frequent crop region
-        best_crop, best_count = crop_counter.most_common(1)[0]
-        best_w, best_h, best_x, best_y = best_crop
-
-        # Validate area fraction and classify corner
-        corner = classify_region(
-            x=best_x,
-            y=best_y,
-            w=best_w,
-            h=best_h,
-            frame_w=frame_width,
-            frame_h=frame_height,
-            min_area_fraction=config.facecam_min_area_fraction,
-            max_area_fraction=config.facecam_max_area_fraction,
-        )
-
+        x, y = round(found[0] * frame_width), round(found[1] * frame_height)
+        w = min(round(found[2] * frame_width), frame_width - x)
+        h = min(round(found[3] * frame_height), frame_height - y)
+        corner = classify_region(x, y, w, h, frame_width, frame_height,
+                                 config.facecam_min_area_fraction, config.facecam_max_area_fraction)
         if corner is None:
-            area_fraction = (best_w * best_h) / (frame_width * frame_height)
-            logger.info(
-                "Detected crop region area fraction %.3f is outside valid range "
-                "[%.3f, %.3f]; no facecam detected",
-                area_fraction,
-                config.facecam_min_area_fraction,
-                config.facecam_max_area_fraction,
-            )
+            logger.info("Found a face, but its picture of %dx%d is no facecam", w, h)
             return None
-
-        total_crops = len(matches)
-        confidence = best_count / total_crops
-
-        logger.info(
-            "Detected facecam at (%d, %d) size %dx%d corner=%s confidence=%.2f",
-            best_x, best_y, best_w, best_h, corner, confidence,
-        )
-
-        return FacecamRegion(
-            x=best_x,
-            y=best_y,
-            width=best_w,
-            height=best_h,
-            corner=corner,
-            confidence=confidence,
-        )
+        logger.info("Detected facecam at (%d, %d) size %dx%d corner=%s confidence=%.2f",
+                    x, y, w, h, corner, found[4])
+        return FacecamRegion(x=x, y=y, width=w, height=h, corner=corner, confidence=found[4])
 
     def build_facecam_filter(
         self,

@@ -100,8 +100,9 @@ def transcribe_on_pc(config: Config, wav_path: str, progress_callback=None) -> l
                 "downloaded there, which can take a while)", model)
     # Only a download, so it doesn't wait for the GPU
     _run({"setup.cmd": _script(SETUP, MODEL=model)}, "setup.cmd", SETUP_SECONDS, requests.post)
+    # Idle Hands does this itself for the models behind its own Ollama address
     if config.llm_enabled and not gpu_turn.queued(config.llm_endpoint):
-        unload_llm(config)
+        _unload_llm(config)
     script = _script(TRANSCRIBE, MODEL=model, LANGUAGE=config.language, DEVICE="cuda")
     segments: list[Segment] = []
     for offset, audio, done in audio_pieces(wav_path):
@@ -121,7 +122,7 @@ def _script(text: str, **values: str) -> bytes:
     return text.replace("\n", "\r\n").encode("ascii")
 
 
-def unload_llm(config: Config) -> None:
+def _unload_llm(config: Config) -> None:
     """Make room on the card: Ollama keeps a model for minutes after its last answer."""
     try:
         gpu_turn.post(config.llm_endpoint, json={"model": config.llm_model, "keep_alive": 0}, timeout=30)

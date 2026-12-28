@@ -287,7 +287,11 @@ def test_job_holds_the_pc_only_with_the_setting_on(server, idle_hands, monkeypat
     on.add_progress(3, 7, "Scoring Segments", 65)
     web_server._claim_pc(on)
     _until(lambda: idle_hands.asked)
-    assert idle_hands.asked[0]["ollama"] == "big:27b"
+    assert "ollama" not in idle_hands.asked[0]      # transcribing
+    web_server._claim_llm(on)
+    _until(lambda: len(idle_hands.asked) == 2)
+    _until(lambda: idle_hands.asked)
+    assert idle_hands.asked[1]["ollama"] == "big:27b"
     _until(lambda: on.pc_hold.waiting() == NO_TURN)
     assert on.current_progress()["stage_name"] == NO_TURN
     on.release_pc()
@@ -429,7 +433,6 @@ def test_a_job_never_holds_the_pc_while_its_llm_calls_queue(server, idle_hands, 
         def waiting(self):
             return ""
     monkeypatch.setattr(gpu_turn, "pc", Turn())
-    monkeypatch.setattr(web_server, "unload_llm", lambda cfg: events.append("unload LLM"))
     monkeypatch.setattr(web_server, "extract_audio", lambda *a: "a.wav")
     monkeypatch.setattr(web_server, "transcribe", lambda *a, **k: (
         events.append("transcribe"), web_server.Transcript(segments=[]))[1])
@@ -440,6 +443,6 @@ def test_a_job_never_holds_the_pc_while_its_llm_calls_queue(server, idle_hands, 
     events.clear()
     monkeypatch.setattr(logging.getLogger("pipeline"), "level", logging.getLogger("pipeline").level)
     web_server._execute_pipeline(job)
-    assert events == ["unload LLM", "take turn", "transcribe", "give turn back", "LLM"]
+    assert events == ["take turn", "transcribe", "give turn back", "LLM"]
     job.release_pc()
     assert gpu_turn._ollama_holds == []

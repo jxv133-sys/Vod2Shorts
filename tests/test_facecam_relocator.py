@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from hypothesis import given, settings
@@ -19,13 +19,11 @@ from pipeline.models import CanvasLayout, FacecamRegion
 # ---------------------------------------------------------------------------
 
 def make_config(
-    facecam_sample_duration: float = 10.0,
     facecam_min_area_fraction: float = 0.04,
     facecam_max_area_fraction: float = 0.30,
 ) -> SimpleNamespace:
     """Return a minimal config-like object for testing."""
     return SimpleNamespace(
-        facecam_sample_duration=facecam_sample_duration,
         facecam_min_area_fraction=facecam_min_area_fraction,
         facecam_max_area_fraction=facecam_max_area_fraction,
     )
@@ -142,102 +140,30 @@ class TestClassifyRegionAreaFraction:
 
 
 # ---------------------------------------------------------------------------
-# Task 4.7 — Unit tests for detect_facecam with mocked ffmpeg
+# detect_facecam: the finder's fractions become a region in pixels
+# (the finder itself is tested in test_facecam_finder.py)
 # ---------------------------------------------------------------------------
 
+def _detect(found, config=DEFAULT_CONFIG):
+    with patch("pipeline.facecam_relocator.find_facecam", **found):
+        return FacecamRelocator().detect_facecam("fake.mp4", FRAME_W, FRAME_H, config)
+
+
 class TestDetectFacecam:
-    """Unit tests for FacecamRelocator.detect_facecam with mocked subprocess.run."""
+    def test_fractions_become_pixels(self):
+        region = _detect({"return_value": (0.75, 0.75, 0.25, 0.25, 0.8)})
+        assert region == FacecamRegion(1440, 810, 480, 270, "bottom-right", 0.8)
 
-    def setup_method(self):
-        self.relocator = FacecamRelocator()
-        self.config = DEFAULT_CONFIG
+    def test_none_found(self):
+        assert _detect({"return_value": None}) is None
 
-    def _make_result(self, stderr: str) -> MagicMock:
-        result = MagicMock()
-        result.stderr = stderr
-        return result
+    def test_too_small_or_large_is_no_facecam(self):
+        assert _detect({"return_value": (0, 0, 0.05, 0.05, 1.0)}) is None
+        assert _detect({"return_value": (0, 0, 1.0, 1.0, 1.0)}) is None
 
-    def test_valid_cropdetect_bottom_right_returns_facecam_region(self):
-        """Valid cropdetect output with a pip in the bottom-right corner → FacecamRegion."""
-        # 480×270 pip at (1440, 810) in a 1920×1080 frame
-        # area_fraction = 480*270 / (1920*1080) = 129600/2073600 ≈ 0.0625 → valid
-        # centre = (1440+240, 810+135) = (1680, 945) → bottom-right
-        stderr = (
-            "[Parsed_cropdetect_0 @ 0x...] x1:1440 x2:1919 y1:810 y2:1079 "
-            "w:480 h:270 x:1440 y:810 pts:0 t:0.000 crop=480:270:1440:810\n"
-            "[Parsed_cropdetect_0 @ 0x...] x1:1440 x2:1919 y1:810 y2:1079 "
-            "w:480 h:270 x:1440 y:810 pts:1 t:0.033 crop=480:270:1440:810\n"
-            "[Parsed_cropdetect_0 @ 0x...] x1:1440 x2:1919 y1:810 y2:1079 "
-            "w:480 h:270 x:1440 y:810 pts:2 t:0.067 crop=480:270:1440:810\n"
-        )
-        with patch("subprocess.run", return_value=self._make_result(stderr)):
-            region = self.relocator.detect_facecam(
-                clip_path="fake.mp4",
-                frame_width=FRAME_W,
-                frame_height=FRAME_H,
-                config=self.config,
-            )
-        assert region is not None
-        assert isinstance(region, FacecamRegion)
-        assert region.x == 1440
-        assert region.y == 810
-        assert region.width == 480
-        assert region.height == 270
-        assert region.corner == "bottom-right"
-        assert 0.0 <= region.confidence <= 1.0
-
-    def test_no_crop_lines_returns_none(self):
-        """Cropdetect output with no crop= lines → None."""
-        stderr = (
-            "ffmpeg version 6.0\n"
-            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'fake.mp4':\n"
-            "  Duration: 00:00:10.00\n"
-        )
-        with patch("subprocess.run", return_value=self._make_result(stderr)):
-            region = self.relocator.detect_facecam(
-                clip_path="fake.mp4",
-                frame_width=FRAME_W,
-                frame_height=FRAME_H,
-                config=self.config,
-            )
-        assert region is None
-
-    def test_best_crop_area_too_small_returns_none(self):
-        """Best crop area fraction < min_area_fraction → None."""
-        # 10×10 pip in 1920×1080 → area_fraction = 100/2073600 ≈ 0.000048 << 0.04
-        stderr = "crop=10:10:0:0\ncrop=10:10:0:0\ncrop=10:10:0:0\n"
-        with patch("subprocess.run", return_value=self._make_result(stderr)):
-            region = self.relocator.detect_facecam(
-                clip_path="fake.mp4",
-                frame_width=FRAME_W,
-                frame_height=FRAME_H,
-                config=self.config,
-            )
-        assert region is None
-
-    def test_best_crop_area_too_large_returns_none(self):
-        """Best crop area fraction > max_area_fraction → None."""
-        # 1800×1000 in 1920×1080 → area_fraction = 1800000/2073600 ≈ 0.868 >> 0.30
-        stderr = "crop=1800:1000:60:40\ncrop=1800:1000:60:40\n"
-        with patch("subprocess.run", return_value=self._make_result(stderr)):
-            region = self.relocator.detect_facecam(
-                clip_path="fake.mp4",
-                frame_width=FRAME_W,
-                frame_height=FRAME_H,
-                config=self.config,
-            )
-        assert region is None
-
-    def test_ffmpeg_not_found_returns_none(self):
-        """FileNotFoundError from subprocess.run (ffmpeg not on PATH) → None."""
-        with patch("subprocess.run", side_effect=FileNotFoundError("ffmpeg not found")):
-            region = self.relocator.detect_facecam(
-                clip_path="fake.mp4",
-                frame_width=FRAME_W,
-                frame_height=FRAME_H,
-                config=self.config,
-            )
-        assert region is None
+    def test_an_error_means_no_facecam(self):
+        """The Short is still made, without a facecam."""
+        assert _detect({"side_effect": FileNotFoundError("ffmpeg not found")}) is None
 
 
 # ---------------------------------------------------------------------------
@@ -430,71 +356,6 @@ def test_property_5_corner_consistent_with_centre(data):
         f"Corner mismatch: centre=({center_x:.1f}, {center_y:.1f}), "
         f"frame={frame_w}x{frame_h}, expected={expected!r}, got={result!r}"
     )
-
-
-# ---------------------------------------------------------------------------
-# Property 6: Confidence score is always in [0.0, 1.0]
-# ---------------------------------------------------------------------------
-
-def _build_cropdetect_stderr(crops: list[tuple[int, int, int, int]]) -> str:
-    """Build a fake ffmpeg stderr string from a list of (w, h, x, y) crop tuples."""
-    lines = []
-    for w, h, x, y in crops:
-        lines.append(f"crop={w}:{h}:{x}:{y}")
-    return "\n".join(lines)
-
-
-@st.composite
-def valid_cropdetect_output(draw):
-    """
-    Generate a list of (w, h, x, y) crop tuples where the most frequent crop
-    passes area validation for a 1920×1080 frame.
-    """
-    # The dominant crop: a valid pip in the bottom-right of a 1920×1080 frame
-    # area_fraction = 480*270 / (1920*1080) ≈ 0.0625 → valid
-    dominant_w, dominant_h, dominant_x, dominant_y = 480, 270, 1440, 810
-
-    # How many times the dominant crop appears (at least 1)
-    dominant_count = draw(st.integers(min_value=1, max_value=20))
-
-    # Optional noise crops (different dimensions, may or may not be valid)
-    noise_count = draw(st.integers(min_value=0, max_value=dominant_count - 1))
-    noise_crops = [(100, 100, 0, 0)] * noise_count  # small, invalid area fraction
-
-    crops = [(dominant_w, dominant_h, dominant_x, dominant_y)] * dominant_count + noise_crops
-    return crops
-
-
-@settings(max_examples=200)
-@given(crops=valid_cropdetect_output())
-def test_property_6_confidence_in_range(crops):
-    """
-    Property 6: For any non-empty list of cropdetect crop strings where the best
-    crop passes area validation, the confidence field of the returned FacecamRegion
-    is in [0.0, 1.0].
-
-    Validates: Requirements 3.6
-    """
-    stderr = _build_cropdetect_stderr(crops)
-    relocator = FacecamRelocator()
-    config = DEFAULT_CONFIG
-
-    mock_result = MagicMock()
-    mock_result.stderr = stderr
-
-    with patch("subprocess.run", return_value=mock_result):
-        region = relocator.detect_facecam(
-            clip_path="fake.mp4",
-            frame_width=FRAME_W,
-            frame_height=FRAME_H,
-            config=config,
-        )
-
-    # The dominant crop (480×270 at 1440×810) is valid, so region should not be None
-    if region is not None:
-        assert 0.0 <= region.confidence <= 1.0, (
-            f"confidence={region.confidence} is outside [0.0, 1.0]"
-        )
 
 
 # ---------------------------------------------------------------------------

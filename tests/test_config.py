@@ -182,11 +182,8 @@ class TestShortsConfigDefaults:
     def test_facecam_detection_enabled_default(self):
         assert self.cfg.facecam_detection_enabled is True
 
-    def test_facecam_sample_duration_default(self):
-        assert self.cfg.facecam_sample_duration == pytest.approx(10.0)
-
     def test_facecam_min_area_fraction_default(self):
-        assert self.cfg.facecam_min_area_fraction == pytest.approx(0.04)
+        assert self.cfg.facecam_min_area_fraction == pytest.approx(0.01)
 
     def test_facecam_max_area_fraction_default(self):
         assert self.cfg.facecam_max_area_fraction == pytest.approx(0.30)
@@ -244,10 +241,6 @@ class TestShortsConfigOverrides:
     def test_facecam_detection_enabled_override(self):
         cfg = _base_config(facecam_detection_enabled=False)
         assert cfg.facecam_detection_enabled is False
-
-    def test_facecam_sample_duration_override(self):
-        cfg = _base_config(facecam_sample_duration=5.0)
-        assert cfg.facecam_sample_duration == pytest.approx(5.0)
 
     def test_facecam_min_area_fraction_override(self):
         cfg = _base_config(facecam_min_area_fraction=0.10)

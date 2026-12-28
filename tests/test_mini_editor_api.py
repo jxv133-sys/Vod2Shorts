@@ -202,7 +202,6 @@ class TestDetectFacecamEndpoint:
                     "frame_width": 1920,
                     "frame_height": 1080,
                     "config": {
-                        "facecam_sample_duration": 5.0,
                         "facecam_min_area_fraction": 0.05,
                     },
                 },
@@ -218,7 +217,6 @@ class TestDetectFacecamEndpoint:
             mock_relocator.detect_facecam.assert_called_once()
             call_args = mock_relocator.detect_facecam.call_args
             config = call_args.kwargs["config"]
-            assert config.facecam_sample_duration == 5.0
             assert config.facecam_min_area_fraction == 0.05
 
     def test_detect_invalid_json(self, client):
