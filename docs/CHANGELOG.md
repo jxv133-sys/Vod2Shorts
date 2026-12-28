@@ -15,6 +15,9 @@
   moment, often half a sentence. Clips also avoid starting mid-sentence, and
   recorded whooshes replace the generated one. Add your own in
   `data/sfx/whoosh/`.
+- **Clips no longer stop mid-story:** a normal voice after a shout doesn't count
+  as the end, and a better cut from the LLM is tried for every clip, even when
+  it leaves out the loudest moment.
 - **Titles that sound like a person:** titles, descriptions, hashtags and the
   on-screen caption are written in a step of their own. The LLM writes six
   titles from the clip's own words and picks one; ones that read like a made-up
