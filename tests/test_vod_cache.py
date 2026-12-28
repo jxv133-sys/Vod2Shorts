@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 import vod_cache
+from pipeline.exceptions import PipelineError
 from store import Store
 from vod_cache import (
     DownloadCancelled, VodRejected, cache_key, expired_entries, fetch_vod, probe,
@@ -209,6 +210,72 @@ def test_rejected_link_never_downloads(tmp_path, store, fake_ytdlp):
     with pytest.raises(VodRejected):
         fetch_vod("https://youtu.be/abc123", str(tmp_path / "c"), store, 720)
     assert fake_ytdlp.downloads == 0
+
+
+# ---------------------------------------------------------------------------
+# trying again
+# ---------------------------------------------------------------------------
+
+def _flaky(monkeypatch, errors, probe_errors=(), waits=(0, 0, 0)):
+    """A downloader that fails with each of *errors* first, leaving a part behind."""
+    errors, probe_errors, seen = list(errors), list(probe_errors), []
+
+    class Flaky(FakeYDL):
+        def extract_info(self, url, download=True):
+            if not download:
+                if probe_errors:
+                    raise OSError(probe_errors.pop(0))
+                return dict(YT_INFO)
+            folder = os.path.dirname(self.opts["outtmpl"])
+            seen.append((os.listdir(folder), self.opts["skip_unavailable_fragments"], self.opts["retries"]))
+            if errors:
+                open(os.path.join(folder, "abc123.mp4.part"), "wb").close()
+                raise OSError(errors.pop(0))
+            return super().extract_info(url, download)
+    monkeypatch.setattr(vod_cache, "_ydl", Flaky)
+    monkeypatch.setattr(vod_cache, "RETRY_WAITS", waits)
+    return seen
+
+
+def test_a_failed_download_carries_on(tmp_path, store, monkeypatch):
+    seen = _flaky(monkeypatch, ["HTTP Error 403: Forbidden", "timed out"], ["Temporary failure in name resolution"])
+    told = []
+    path, _ = fetch_vod("https://youtu.be/abc123", str(tmp_path / "c"), store, 720,
+                        on_retry=lambda why, wait: told.append(why))
+    assert os.path.isfile(path) and len(told) == 3
+    # The same folder each time, so what was downloaded is still there
+    assert seen == [([], False, 5), (["abc123.mp4.part"], False, 5), (["abc123.mp4.part"], False, 5)]
+    assert os.listdir(tmp_path / "c") == ["youtube_abc123.mp4"]
+
+
+def test_it_gives_up_in_the_end_and_accepts_gaps_only_then(tmp_path, store, monkeypatch):
+    seen = _flaky(monkeypatch, ["timed out"] * 9)
+    with pytest.raises(PipelineError, match="Download failed: timed out"):
+        fetch_vod("https://youtu.be/abc123", str(tmp_path / "c"), store, 720)
+    assert [gaps for _, gaps, _ in seen] == [False, False, False, True]
+    assert os.listdir(tmp_path / "c") == []
+
+
+@pytest.mark.parametrize("error, tries", [
+    ("Private video. Sign in if you've been granted access", 1),
+    ("[Errno 28] No space left on device", 1),
+    ("Video unavailable. This content isn't available, try again later.", 2)])
+def test_only_what_may_pass_is_tried_again(tmp_path, store, monkeypatch, error, tries):
+    seen = _flaky(monkeypatch, [error])
+    try:
+        fetch_vod("https://youtu.be/abc123", str(tmp_path / "c"), store, 720)
+    except PipelineError:
+        pass
+    assert len(seen) == tries
+
+
+def test_cancel_while_waiting_to_try_again(tmp_path, store, monkeypatch):
+    seen = _flaky(monkeypatch, ["timed out"], waits=(60,))
+    cancel = threading.Event()
+    with pytest.raises(DownloadCancelled):
+        fetch_vod("https://youtu.be/abc123", str(tmp_path / "c"), store, 720, cancel_event=cancel,
+                  on_retry=lambda why, wait: cancel.set())
+    assert len(seen) == 1
 
 
 # ---------------------------------------------------------------------------
