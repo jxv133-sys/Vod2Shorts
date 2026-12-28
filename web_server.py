@@ -58,7 +58,6 @@ from pipeline.scorer import score_segments
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
 from pipeline import gpu_turn, whisper_server
-from pipeline.pc_whisper import unload_llm
 from pipeline.models import Clip, FacecamRegion, Transcript
 from pipeline.clip_picker import Loudness, pick_clips, transcript_words
 from pipeline.edit_plan import EditPlan, build_plan
@@ -1067,20 +1066,23 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
     return job
 
 
-def _claim_pc(job: Job) -> None:
-    """Ask for the PC's GPU until ``job.release_pc()``, with idle_hands on."""
+def _claim_pc(job: Job, model: str = "") -> None:
+    """Ask for the PC's GPU until ``job.release_pc()``, with idle_hands on.
+
+    *model* is the Ollama model the turn is for. Leave it out to transcribe:
+    naming it lets it stay loaded, in memory Whisper needs.
+    """
     if job.config.idle_hands and job.pc_hold is None:
-        job.pc_hold = gpu_turn.pc.hold(job.config.llm_model if job.config.llm_enabled else "",
-                                       job.cancel_event.is_set, job.add_log)
+        job.pc_hold = gpu_turn.pc.hold(model, job.cancel_event.is_set, job.add_log)
 
 
 def _claim_llm(job: Job) -> None:
     """Get ready for LLM calls. Never holds the PC while Idle Hands queues them itself."""
+    job.release_pc()
     if gpu_turn.queued(job.config.llm_endpoint):
-        job.release_pc()
         job.pc_hold = gpu_turn.hold_ollama(job.cancel_event.is_set, job.add_log)
     else:
-        _claim_pc(job)
+        _claim_pc(job, job.config.llm_model)
 
 
 def _execute_pipeline(job: Job) -> None:
@@ -1127,11 +1129,6 @@ def _execute_pipeline(job: Job) -> None:
         job.add_progress(2, total_stages, "Transcription", 10)
         log("[Transcriber] Starting...")
         if job.config.whisper_url or job.config.whisper_on_pc:
-            if job.config.llm_enabled and gpu_turn.queued(job.config.llm_endpoint):
-                # Free the card first; once this job holds the PC, the call would wait for itself
-                _claim_llm(job)
-                unload_llm(job.config)
-                job.release_pc()
             _claim_pc(job)
         t0 = time.time()
         
