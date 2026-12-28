@@ -10,6 +10,10 @@
   cuts, a cold open, zooms and key words coloured in the captions, in one
   encode. `edit_style` is `off`, `clean` or `hype`. Your own sounds go in
   `data/sfx/`.
+- **Cold opens only when they make sense:** the LLM picks a whole line that a
+  stranger understands, or none. They used to be the 1.8 s around the loudest
+  moment, often half a sentence. Clips also avoid starting mid-sentence, and the
+  generated whoosh is gone (your own `whoosh.wav` still plays).
 - **Mass clip:** paste many links in the web page, or up to 10 in `/clip`.
 - **Ready page:** download a folder per kept clip with `short.mp4` and
   `upload.txt`, and mark clips as uploaded.

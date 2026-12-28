@@ -103,3 +103,13 @@ def test_facecam_fills_its_strip(tmp_path, w, h):
     assert fitted.facecam_height + fitted.gameplay_height == 1920
     assert region.height * 1080 / region.width == pytest.approx(fitted.facecam_height, abs=5)
     assert region.y >= 10 and region.y + region.height <= 10 + h
+
+
+def test_whoosh_plays_only_with_the_users_own_file(tmp_path):
+    from pipeline.edit_sounds import sound_path
+    assert sound_path("whoosh", str(tmp_path)) is None
+    assert sound_path("boom", str(tmp_path)).endswith("boom.wav")
+    own = tmp_path / "sfx" / "whoosh.mp3"
+    own.parent.mkdir()
+    own.write_bytes(b"x")
+    assert sound_path("whoosh", str(tmp_path), str(own.parent)) == str(own)

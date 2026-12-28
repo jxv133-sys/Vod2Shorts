@@ -205,3 +205,30 @@ def test_text_defaults():
     assert text_fields({}, "My VOD") == {"title": "My VOD", "description": "", "hashtags": ["#shorts"]}
     assert text_fields({"title": "T", "hashtags": []})["hashtags"] == []
     assert clean_title(" a\n<b> " + "x" * 200).startswith("a b xxx") and len(clean_title("x" * 200)) == 100
+
+
+@pytest.mark.parametrize("line, expected", [
+    (2, (13, 14.75)),      # a whole sentence
+    (4, None),             # cut off: "No no I dont bla-"
+    (5, None),             # carries on the line before it
+    (6, None),             # too short to mean anything
+    (0, None), (99, None), (-1, None), (None, None), ("x", None)])
+def test_teaser_is_a_whole_line_or_nothing(monkeypatch, line, expected):
+    lines = [(10, "we were on the bridge."), (13, "this button deletes the whole base."),
+             (20, "I mean I like it."), (23, "No no I dont bla-"), (25.2, "ming anyone for this."),
+             (28, "Oh no."), (31, "and that was the end of it.")]
+    sentences = split_sentences(transcript_words(_transcript(lines)))
+    assert len(sentences) == len(lines)
+    monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(teaser_line=line))
+    clip = clip_picker.Clip(10, 33, 0.5, 1, [], peak=28)
+    judgement, _ = clip_picker.judge_cut(clip, sentences, Loudness(np.zeros(0)), _config())
+    assert judgement.teaser == (pytest.approx(expected) if expected else None)
+
+
+def test_start_avoids_the_middle_of_a_sentence():
+    lines = [(81.2, "we should go and look at"), (84, "what he keeps in there honestly."),
+             (88, "he walked over there slowly."), (95, "oh no no no he did it right now!"),
+             (99, "that was the worst thing ever honestly.")]
+    start, _ = clip_picker.cut_around(96.0, split_sentences(transcript_words(_transcript(lines))),
+                                      Loudness(np.zeros(0)), _config(min_clip_duration=10.0), 300)
+    assert start != 84

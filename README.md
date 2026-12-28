@@ -9,7 +9,7 @@ A self-hosted pipeline that finds the best moments in long videos and turns them
 3. **Scoring** — each segment is scored on text (keywords, phrases, punctuation), audio energy and volume spikes, and vocal emotion (librosa)
 4. **Picking** — candidates start and end on whole sentences around a loud or high-scoring moment. With an LLM on, it judges each candidate on hook, payoff and whether it makes sense alone, and writes the title, description and hashtags
 5. **Cutting** — FFmpeg cuts each clip from the source with frame-accurate cuts
-6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out, a cold open that teases the best line, zooms on the peak, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
+6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out, a cold open when one line works as a teaser, zooms on the peak, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
 7. **Reports** — a `_why_chosen.txt` file is written alongside each clip explaining the selection
 
 ### Facecams
@@ -25,10 +25,14 @@ hand under **More** on the Review page, for that clip or the whole VOD.
 | `edit_style` | What it does |
 |--------------|--------------|
 | `off` | 9:16 layout and captions only, no cuts or effects |
-| `clean` (default) | Pause cuts, cold open, zooms on the peak, a quiet whoosh |
+| `clean` (default) | Pause cuts, cold open, zooms on the peak |
 | `hype` | Everything in `clean`, plus shake and a bass boom on the peak |
 
-To use your own sounds, put `whoosh.wav` and `boom.wav` (or `.mp3`) in
+A cold open plays one later line first. The LLM picks it, only whole sentences
+that make sense alone count, and most clips have none. Without an LLM there are
+no cold opens.
+
+There is no sound on the cold open's cut unless you add one. To use your own sounds, put `whoosh.wav` and `boom.wav` (or `.mp3`) in
 `data/sfx/`.
 
 ## Requirements

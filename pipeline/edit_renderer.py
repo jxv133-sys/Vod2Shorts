@@ -185,8 +185,10 @@ def render_plan(plan: EditPlan, source: str, output_path: str, config: Config,
             cmd += ["-ss", f"{max(0.0, a - offset):.3f}", "-t", f"{b - a + 0.5:.3f}", "-i", source]
         sound_inputs = []
         for name, at in plan.sounds:
-            sound_inputs.append((len(plan.ranges) + len(sound_inputs), at))
-            cmd += ["-i", sound_path(name, work, config.sfx_dir)]
+            path = sound_path(name, work, config.sfx_dir)
+            if path:
+                sound_inputs.append((len(plan.ranges) + len(sound_inputs), at))
+                cmd += ["-i", path]
         audio = _audio_graph(plan, info, sound_inputs)
         gain = _gain_db([c if c != "error" else "info" for c in cmd],
                         f"{audio};[mixed]loudnorm=print_format=json[measured]") if info["audio"] else 0.0
