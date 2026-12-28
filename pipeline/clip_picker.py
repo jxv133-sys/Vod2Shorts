@@ -38,6 +38,7 @@ MAX_SENTENCE = 12.0
 MOVE_BELOW = 6             # hook/standalone under this: try the LLM's own cut
 DROP_BELOW = 4             # still under this: not worth posting
 LLM_WORKERS = 4
+TEASER_LENGTH = (0.8, 4.0)   # seconds a line played before the clip may take
 
 FILLERS = {"um", "uh", "so", "and", "but", "like", "anyway", "anyways", "well", "okay", "ok",
            "yeah", "right", "because", "or", "then", "alright", "er", "hmm", "mm"}
@@ -149,6 +150,16 @@ def split_sentences(words: list[WordTimestamp]) -> list[Sentence]:
     return sentences
 
 
+def _finished(text: str) -> bool:
+    return text.endswith((".", "!", "?")) and not text.endswith(("..", "-."))
+
+
+def starts_fresh(sentences: list[Sentence], i: int) -> bool:
+    """False when line *i* carries on a sentence that the line before left open."""
+    return (i == 0 or _finished(sentences[i - 1].text)
+            or sentences[i].start - sentences[i - 1].end >= 1.5)
+
+
 def opener_strength(text: str) -> float:
     """0-1 guess at how well a line opens a clip, without an LLM."""
     lower = text.lower().strip()
@@ -203,12 +214,15 @@ def cut_around(peak: float, sentences: list[Sentence], loudness: Loudness,
 
     # Start: the best opening line that leaves enough setup
     earliest, latest = max(0.0, end - longest), min(peak - 1.0, end - shortest)
-    options = [s for s in sentences if earliest <= s.start <= latest]
+    options = [i for i, s in enumerate(sentences) if earliest <= s.start <= latest]
     if options:
-        def rate(s: Sentence) -> float:
+        def rate(i: int) -> float:
+            s = sentences[i]
             extra = max(0.0, (peak - s.start) - IDEAL_LEAD)
-            return opener_strength(s.text) - extra * 0.03 + 0.3 * loudness.mean(s.start, s.start + 2)
-        start = max(options, key=rate).start
+            middle = 0.0 if starts_fresh(sentences, i) else 0.5
+            return (opener_strength(s.text) - extra * 0.03 - middle
+                    + 0.3 * loudness.mean(s.start, s.start + 2))
+        start = sentences[max(options, key=rate)].start
     else:
         start = max(0.0, min(latest, peak - IDEAL_LEAD))
     if end - start < shortest:
@@ -227,13 +241,13 @@ JUDGE_SCHEMA = {
     "properties": {
         "reason": _TEXT, "hook": _SCORE, "standalone": _SCORE, "payoff": _SCORE,
         "ending": _SCORE, "better_first_line": {"type": "integer"},
-        "better_last_line": {"type": "integer"}, "title": _TEXT, "description": _TEXT,
+        "better_last_line": {"type": "integer"}, "teaser_line": {"type": "integer"}, "title": _TEXT, "description": _TEXT,
         "hashtags": {"type": "array", "items": _TEXT}, "hook_caption": _TEXT,
         "key_words": {"type": "array", "items": _TEXT},
     },
     "required": ["reason", "hook", "standalone", "payoff", "ending", "better_first_line",
-                 "better_last_line", "title", "description", "hashtags", "hook_caption",
-                 "key_words"],
+                 "better_last_line", "teaser_line", "title", "description", "hashtags",
+                 "hook_caption", "key_words"],
 }
 
 
@@ -262,9 +276,16 @@ Score from 1 to 10. Be strict: 5 is average, 8 is rare.
 - ending: does it stop soon after the payoff or reaction, on a complete thought?
 
 better_first_line / better_last_line: the line numbers this clip should start and end on.
-Choose the version with the strongest opening and only the setup it needs, between
+Start where a thought begins, never halfway through one or on a reply to something the
+viewer didn't hear. Choose the version with the strongest opening and only the setup it needs, between
 {config.min_clip_duration:.0f} and {max(config.clip_hard_max, config.max_clip_duration):.0f} seconds long. Repeat the current
 lines if the cut is already right.
+
+teaser_line: one line from later in your version to play first, before the clip starts over
+from its beginning. It must be a complete sentence that a stranger understands with nothing
+before it and that makes them curious, without giving the payoff away. Most clips have no
+such line: answer 0 for those. Never pick a reaction, a half sentence, a reply, people
+talking over each other, or a line whose "it" or "that" is unclear.
 
 Then write, for the version you chose:
 - title: under 60 characters, specific to this moment, true to what is said, no hashtags
@@ -286,6 +307,21 @@ def _score_of(data: dict, key: str) -> int:
 
 def _strings(value) -> list[str]:
     return [str(v).strip() for v in value if str(v).strip()] if isinstance(value, list) else []
+
+
+def _teaser_line(answer, sentences: list[Sentence], first: int,
+                 last: int) -> tuple[float, float] | None:
+    """When the line the LLM would open on plays, if it really is a whole sentence."""
+    try:
+        i = first + int(answer) - 1
+    except (TypeError, ValueError):
+        return None
+    if not first <= i <= last:
+        return None
+    line = sentences[i]
+    whole = _finished(line.text) and starts_fresh(sentences, i) and len(line.text.split()) >= 3
+    fits = TEASER_LENGTH[0] <= line.end - line.start <= TEASER_LENGTH[1]
+    return (line.start, line.end) if whole and fits else None
 
 
 def judge_cut(clip: Clip, sentences: list[Sentence], loudness: Loudness,
@@ -314,6 +350,7 @@ def judge_cut(clip: Clip, sentences: list[Sentence], loudness: Loudness,
         hashtags=clean_hashtags(data.get("hashtags"))[:5],
         hook_caption=caption,
         key_words=_strings(data.get("key_words"))[:5])
+    judgement.teaser = _teaser_line(data.get("teaser_line"), sentences, first, last)
     try:
         a = first + int(data["better_first_line"]) - 1
         b = first + int(data["better_last_line"]) - 1

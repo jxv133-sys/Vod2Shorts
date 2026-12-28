@@ -50,13 +50,28 @@ def test_loud_pauses_stay():
 
 
 def test_cold_open_only_for_slow_starts():
-    slow = build_plan(_clip(judgement=_judged(hook=5)), WORDS, _loud((30, 32, 1.0)), "clean")
+    line = (20.0, 22.95)
+    slow = build_plan(_clip(judgement=_judged(hook=5, teaser=line)), WORDS, _loud((30, 32, 1.0)), "clean")
     assert slow.teaser and slow.sounds[0][0] == "whoosh"
-    a, b = slow.ranges[0]
-    assert 1.0 <= b - a <= 2.5 and a < 30.5 < b + 0.1
-    assert slow.flash == pytest.approx(b - a)
-    early = Clip(28, 45, 0.9, 1, [], peak=30.5, judgement=_judged(hook=5))
+    assert slow.ranges[0] == pytest.approx([19.9, 23.25])  # the whole line and a breath
+    assert slow.flash == pytest.approx(3.35)
+    strong = _clip(judgement=_judged(hook=9, teaser=line))
+    assert not build_plan(strong, WORDS, _loud(), "clean").teaser
+    early = Clip(17, 45, 0.9, 1, [], peak=30.5, judgement=_judged(hook=5, teaser=line))
     assert not build_plan(early, WORDS, _loud(), "clean").teaser
+
+
+def test_no_cold_open_without_a_line_that_works():
+    """It used to be whatever was said around the loudest moment."""
+    assert not build_plan(_clip(judgement=_judged(hook=2)), WORDS, _loud((30, 32, 1.0)), "clean").teaser
+    assert not build_plan(_clip(), WORDS, _loud((30, 32, 1.0)), "hype").teaser
+
+
+def test_teaser_never_takes_in_a_neighbouring_word():
+    words = _words((10, "a b c"), (20, "x y z this is the line. w v"))
+    clip = Clip(10, 34, 0.9, 1, [], peak=30, judgement=_judged(hook=3, teaser=(20.9, 22.05)))
+    a, b = build_plan(clip, words, _loud(), "clean").ranges[0]
+    assert (a, b) == pytest.approx((20.85, 22.1))
 
 
 def test_styles():
@@ -73,7 +88,7 @@ def test_styles():
 
 @pytest.mark.parametrize("hook", [3, 9])
 def test_zoom_and_captions_follow_the_cuts(hook):
-    plan = build_plan(_clip(judgement=_judged(hook=hook, key_words=["WILD"])), WORDS,
+    plan = build_plan(_clip(judgement=_judged(hook=hook, key_words=["WILD"], teaser=(20.0, 22.95))), WORDS,
                       _loud((30, 32, 0.75)), "clean")
     words = [w for g in plan.captions for w in g]
     assert all(0 <= w.start < w.end <= plan.duration + 0.03 for w in words)
@@ -89,12 +104,12 @@ def test_short_clip_is_not_shrunk_and_silent_clip_works():
     clip = Clip(10, 23, 0.9, 1, [], peak=21, judgement=_judged())
     assert build_plan(clip, WORDS, _loud(), "clean").duration >= 12
     empty = build_plan(Clip(0, 20, 0.5, 1, []), [], Loudness(np.zeros(0)), "hype")
-    assert empty.captions == [] and empty.duration > 20
+    assert empty.captions == [] and empty.duration == 20
 
 
 def test_plan_survives_json():
     import json
-    plan = build_plan(_clip(judgement=_judged(hook=4, hook_caption="Watch this")), WORDS, _loud(), "hype")
+    plan = build_plan(_clip(judgement=_judged(hook=4, hook_caption="Watch this", teaser=(20.0, 22.95))), WORDS, _loud(), "hype")
     assert EditPlan.from_dict(json.loads(json.dumps(plan.to_dict()))) == plan
 
 

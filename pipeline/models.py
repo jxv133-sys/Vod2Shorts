@@ -105,6 +105,7 @@ class ClipJudgement:
     hashtags: list[str] = field(default_factory=list)
     hook_caption: str = ""
     key_words: list[str] = field(default_factory=list)
+    teaser: tuple[float, float] | None = None  # a whole line to open on, source seconds
 
     @property
     def score(self) -> float:

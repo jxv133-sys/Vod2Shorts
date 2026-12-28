@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from pipeline.clip_picker import Loudness, opener_strength
+from pipeline.clip_picker import Loudness
 from pipeline.models import Clip, WordTimestamp
 
 EDIT_STYLES = ("off", "clean", "hype")
@@ -20,7 +20,6 @@ PEAK_HOLD = 1.0            # keep the beat right before the peak
 MAX_JUMP_CUTS = 12
 MIN_LENGTH = 12.0          # jump cuts never shrink a clip below this
 TEASER_MIN_LEAD = 5.0      # a cold open needs at least this much setup
-TEASER_BEFORE, TEASER_AFTER = 1.6, 0.2
 STRONG_HOOK = 7            # hook score that needs no cold open
 ZOOM = 1.12
 CAPTION_WORDS = 3
@@ -88,20 +87,17 @@ def _jump_cuts(clip: Clip, words: list[WordTimestamp], loudness: Loudness,
     return ranges
 
 
-def _teaser(clip: Clip, words: list[WordTimestamp], peak: float) -> list[float] | None:
-    """1-2.5 s leading into the peak, on word boundaries, ending before the punchline."""
-    if peak - clip.start < TEASER_MIN_LEAD:
+def _teaser(clip: Clip, words: list[WordTimestamp]) -> list[float] | None:
+    """The whole line the LLM picked to open on, if it comes late enough in the clip."""
+    if not clip.judgement or not clip.judgement.teaser or clip.judgement.hook >= STRONG_HOOK:
         return None
-    a, b = peak - TEASER_BEFORE, min(clip.end, peak + TEASER_AFTER)
-    for w in words:
-        if w.start < a < w.end:
-            a = w.start
-        if w.start < b < w.end:
-            b = w.end
-    a, b = max(a, clip.start), min(b, clip.end)
-    if b - a > 2.5:
-        a = b - 2.5
-    return [a, b] if b - a >= 1.0 else None
+    a, b = clip.judgement.teaser
+    if a - clip.start < TEASER_MIN_LEAD or b > clip.end:
+        return None
+    # Room to breathe on both sides, but none of the words next to it
+    before = max((w.end for w in words if w.start < a), default=clip.start)
+    after = min((w.start for w in words if w.start >= b), default=clip.end)
+    return [min(a, max(before, a - 0.1)), max(b, min(after, b + 0.3, clip.end))]
 
 
 def _clean(word: str) -> str:
@@ -122,11 +118,8 @@ def build_plan(clip: Clip, words: list[WordTimestamp], loudness: Loudness,
     else:
         plan = EditPlan(style, _jump_cuts(clip, inside, loudness, peak))
         if judgement:
-            slow = judgement.hook < STRONG_HOOK
             plan.hook_caption = judgement.hook_caption
-        else:
-            slow = opener_strength(" ".join(w.word for w in inside[:8])) < 0.7
-        teaser = _teaser(clip, inside, peak) if slow else None
+        teaser = _teaser(clip, inside)
         if teaser:
             plan.ranges.insert(0, teaser)
             plan.teaser = True

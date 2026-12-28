@@ -43,7 +43,7 @@ the finished cut.
 Each clip gets one opening, chosen by the hook score:
 
 - **Straight in:** the first line is already strong.
-- **Cold open:** 1–2.5 s of the peak first, a quick flash and whoosh, then
+- **Cold open** (changed since: the LLM picks a whole line, no whoosh): 1–2.5 s of the peak first, a quick flash and whoosh, then
   the setup, then the peak in full. Used when the setup starts slowly. The
   teaser stops before the punchline, so it doesn't give it away.
 
