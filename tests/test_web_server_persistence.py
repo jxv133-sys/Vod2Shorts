@@ -184,7 +184,7 @@ def test_discord_job_download_stage_sets_title_and_folder(server, monkeypatch):
     calls = {}
 
     def fake_fetch(url, cache_dir, store, max_height, progress_callback=None,
-                   cancel_event=None, cookies_file=None, any_site=False):
+                   cancel_event=None, cookies_file=None, any_site=False, on_retry=None):
         calls.update(url=url, cache_dir=cache_dir, max_height=max_height)
         progress_callback(40)
         return str(src), "My VOD"

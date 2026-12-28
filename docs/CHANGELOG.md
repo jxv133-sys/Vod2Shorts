@@ -54,6 +54,9 @@
   doesn't lose them.
 
 ### Changed
+- A failed VOD download is tried again: short hiccups within seconds, then the
+  whole download after 10 seconds, 1 minute and 5 minutes, carrying on where it
+  stopped. Private or removed videos still fail at once.
 - Quicker Docker builds: one image for the app and the bot, no compilers, and a
   pinned base image, so a rebuild only redoes what changed. yt-dlp can be
   updated by itself.

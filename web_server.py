@@ -933,8 +933,18 @@ def _download_stage(job: Job, total_stages: int) -> None:
     Every link job goes through the VOD cache (kept for cache_days). Discord
     takes YouTube and Twitch only; the GUI takes any site yt-dlp can read.
     """
+    reached = 0
+
     def progress(pct: int) -> None:
+        nonlocal reached
+        reached = pct
         job.add_progress(0, total_stages, "Downloading", pct)
+
+    def on_retry(reason: str, seconds: float) -> None:
+        wait = f"{seconds:.0f} s" if seconds < 60 else f"{seconds / 60:.0f} min"
+        job.add_log(f"[Download] {reason}")
+        job.add_log(f"[Download] Trying again in {wait}")
+        job.add_progress(0, total_stages, f"Download failed, trying again in {wait}", reached)
 
     quality = int(job.job_config_options.get("download_quality") or 720)
     cookies = os.environ.get("YTDLP_COOKIES_FILE") or None
@@ -946,7 +956,7 @@ def _download_stage(job: Job, total_stages: int) -> None:
     path, title = vod_cache.fetch_vod(
         job.source_url, str(DATA_DIR / "vod_cache"), _store, quality,
         progress_callback=progress, cancel_event=job.cancel_event, cookies_file=cookies,
-        any_site=job.source != "discord")
+        any_site=job.source != "discord", on_retry=on_retry)
     _use_video(job, path, title)
     job.add_log(f"[Download] Done in {time.time() - t0:.1f}s — {title}")
     job.add_log(f"[Job {job.job_id[:8]}] Output dir: {job.config.output_dir}")

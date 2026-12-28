@@ -25,11 +25,25 @@ from pipeline.exceptions import PipelineError
 
 logger = logging.getLogger(__name__)
 
+# How long to wait before each new try of a failed download. Each carries on where
+# the last one stopped.
+RETRY_WAITS = (10, 60, 300)
+
+# Trying again won't change these
+_HOPELESS = re.compile(
+    r"private video|members[- ]only|join this channel|been (removed|terminated|deleted)|does not exist|"
+    r"video unavailable|no longer available|in your country|sign in|log ?in|confirm your age|subscriber|"
+    r"unsupported url|not a valid url|copyright|no space left|HTTP Error (404|410)", re.I)
+
 ALLOWED_EXTRACTORS = {"youtube", "twitch:vod"}
 
 
 class VodRejected(PipelineError):
     """The link can't be used for a Discord job (the message says why)."""
+
+
+class LinkUnreadable(VodRejected):
+    """yt-dlp couldn't read the link: maybe a bad link, maybe the network."""
 
 
 class DownloadCancelled(PipelineError):
@@ -40,6 +54,20 @@ def _ydl(opts: dict):
     """Create a yt-dlp downloader (a seam for tests)."""
     import yt_dlp
     return yt_dlp.YoutubeDL(opts)
+
+
+def _patience() -> dict:
+    """yt-dlp options for riding out short hiccups. Used from Python it makes no
+    second attempt at anything unless told to."""
+    def wait(n):
+        return min(2 ** n, 30)
+    return {"retries": 5, "fragment_retries": 5, "extractor_retries": 3, "socket_timeout": 30,
+            "retry_sleep_functions": {"http": wait, "fragment": wait}}
+
+
+def _worth_retrying(exc: Exception) -> bool:
+    text = str(exc)
+    return "try again later" in text.lower() or not _HOPELESS.search(text)
 
 
 def format_selector(max_height: int) -> str:
@@ -82,14 +110,14 @@ def probe(url: str, cookies_file: str | None = None, any_site: bool = False) -> 
     # extract_flat: a playlist link is answered from its listing alone, so it is
     # refused at once instead of after reading every video in it
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
-            "skip_download": True, "extract_flat": "in_playlist"}
+            "skip_download": True, "extract_flat": "in_playlist", **_patience()}
     if cookies_file:
         opts["cookiefile"] = cookies_file
     try:
         with _ydl(opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as exc:  # noqa: BLE001 — yt-dlp raises many types
-        raise VodRejected(f"Couldn't read that link: {exc}") from exc
+        raise LinkUnreadable(f"Couldn't read that link: {exc}") from exc
 
     if not info:
         raise VodRejected("Couldn't read that link")
@@ -128,6 +156,7 @@ def fetch_vod(
     cancel_event: threading.Event | None = None,
     cookies_file: str | None = None,
     any_site: bool = False,
+    on_retry: Callable[[str, float], None] | None = None,
 ) -> tuple[str, str]:
     """Return ``(path, title)`` of the VOD, downloading it unless cached.
 
@@ -135,8 +164,34 @@ def fetch_vod(
     ``max_height`` or above. ``height`` in the cache record is the quality cap
     the file was downloaded with (not the video's real height), so a source
     that only exists at 720p isn't downloaded again for every 1080p request.
+
+    A failure that may pass is tried again after each of ``RETRY_WAITS``;
+    ``on_retry(reason, seconds)`` is called before each wait.
     """
-    info = probe(url, cookies_file, any_site)
+    def attempts(work):
+        """``work(is_last_try)``, again after a failure that may pass."""
+        for wait in (*RETRY_WAITS, None):
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelled("Cancelled by user")
+            try:
+                return work(wait is None)
+            except DownloadCancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001 — yt-dlp raises many types
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelled("Cancelled by user") from exc
+                refused = isinstance(exc, VodRejected) and not isinstance(exc, LinkUnreadable)
+                if wait is None or refused or not _worth_retrying(exc):
+                    raise
+                logger.warning("[VodCache] %s; trying again in %ds", exc, wait)
+                if on_retry:
+                    on_retry(str(exc), wait)
+                if cancel_event is not None:
+                    cancel_event.wait(wait)
+                else:
+                    time.sleep(wait)
+
+    info = attempts(lambda _last: probe(url, cookies_file, any_site))
     key = cache_key(info)
     title = str(info.get("title") or key)
     os.makedirs(cache_dir, exist_ok=True)
@@ -160,17 +215,21 @@ def fetch_vod(
                 "quiet": True,
                 "no_warnings": True,
                 "progress_hooks": [make_progress_hook(progress_callback, cancel_event)],
+                **_patience(),
             }
             if cookies_file:
                 opts["cookiefile"] = cookies_file
-            try:
-                with _ydl(opts) as ydl:
+
+            def download(last: bool) -> None:
+                # A missing piece would leave a jump in the video, so that's only
+                # accepted when nothing else worked
+                with _ydl({**opts, "skip_unavailable_fragments": last}) as ydl:
                     ydl.extract_info(url, download=True)
+            try:
+                attempts(download)
             except DownloadCancelled:
                 raise
             except Exception as exc:  # noqa: BLE001
-                if cancel_event is not None and cancel_event.is_set():
-                    raise DownloadCancelled("Cancelled by user") from exc
                 raise PipelineError(f"Download failed: {exc}") from exc
 
             files = [f for f in os.listdir(tmp_dir)
