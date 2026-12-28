@@ -111,8 +111,52 @@ def clip_label(clip: dict, with_vod: bool = True) -> str:
 NO_PREVIEW = "_(Too long for a Discord preview — download it from the web GUI.)_"
 
 
+def upload_when(upload: dict) -> str:
+    """When a queued clip goes up, in each reader's own time zone."""
+    at = int(float(upload.get("at") or 0))
+    if not at:
+        return "waits while uploads are paused"
+    return "goes up in a moment" if at <= time.time() + 30 else f"goes up <t:{at}:R> (<t:{at}:f>)"
+
+
+def upload_result(clip: dict) -> str:
+    """The line for a clip whose upload is over ("" for any other)."""
+    upload = clip.get("upload") or {}
+    if upload.get("status") == "failed":
+        return f"⚠️ Upload failed: {_shorten(upload.get('error') or 'unknown error', 200)}"
+    if upload.get("status") == "done" and upload.get("url"):
+        note = f" · {upload['note']}" if upload.get("note") else ""
+        return f"📺 On YouTube: {upload['url']}{note}"
+    return ""
+
+
+def uploads_text(body: dict) -> str:
+    clips = body.get("clips") or []
+    lines = []
+    if not body.get("connected"):
+        lines.append("⚠️ YouTube isn't connected. Do that under Settings on the web page.")
+    elif body.get("paused"):
+        lines.append("⏸ Uploads are paused (`/settings set key:uploads_paused value:false`).")
+    if body.get("note"):
+        lines.append(f"⚠️ {body['note']}")
+    lines.append(f"📤 **Upload queue** — {len(clips)}" if clips else "📭 Nothing waits to be uploaded.")
+    for clip in clips:
+        upload = clip["upload"]
+        when = "uploading now" if upload["status"] == "uploading" else upload_when(upload)
+        lines.append(f"• {_shorten(clip['title'], 60)} — {when}")
+    return "\n".join(lines)
+
+
 def review_footer(clip: dict) -> str:
     review = clip.get("review", "unreviewed")
+    if review != "discarded":
+        upload = clip.get("upload") or {}
+        if upload.get("status") == "queued":
+            return "📤 In the upload queue"
+        if upload.get("status") == "uploading":
+            return "📤 Uploading to YouTube…"
+        if upload_result(clip):
+            return upload_result(clip)
     if review == "discarded":
         return "❌ Discarded (files deleted in 1h — react ✅ to undo)"
     if review == "kept":

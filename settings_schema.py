@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large"]
 DOWNLOAD_QUALITIES = [360, 480, 720, 1080]
 EDIT_STYLES = ["off", "clean", "hype"]
+PRIVACIES = ["public", "unlisted", "private"]
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "top_n": 5,
@@ -25,6 +27,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "idle_hands": False,
     "whisper_on_pc": False,
     "cache_days": 10,
+    "uploads_per_day": 3,
+    "upload_hours": "10-22",
+    "time_zone": "",
+    "upload_privacy": "public",
+    "uploads_paused": False,
 }
 
 # Choices the bot offers for each key (None = free text)
@@ -39,6 +46,11 @@ SETTING_CHOICES: dict[str, list[str] | None] = {
     "idle_hands": ["true", "false"],
     "whisper_on_pc": ["true", "false"],
     "cache_days": None,
+    "uploads_per_day": None,
+    "upload_hours": None,
+    "time_zone": None,
+    "upload_privacy": PRIVACIES,
+    "uploads_paused": ["true", "false"],
 }
 
 SETTING_DESCRIPTIONS: dict[str, str] = {
@@ -52,6 +64,11 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     "idle_hands": "Take turns for the PC's GPU with Idle Hands at IDLE_HANDS_ADDRESS",
     "whisper_on_pc": "Transcribe on the PC's graphics card, through Idle Hands (turns idle_hands on too)",
     "cache_days": "Days to keep downloaded VODs and unreviewed clips (1–60)",
+    "uploads_per_day": "Most YouTube uploads a day, evenly apart (1–24)",
+    "upload_hours": "Hours YouTube uploads go up, like 10-22",
+    "time_zone": "Time zone of upload_hours, like Europe/London (empty = UTC)",
+    "upload_privacy": "YouTube uploads are public, unlisted or private",
+    "uploads_paused": "Hold the YouTube upload queue",
 }
 
 _TRUE = {"true", "yes", "on", "1", "y"}
@@ -92,6 +109,22 @@ def validate_setting(key: str, raw: Any) -> Any:
 
     if key == "top_n":
         return _int_in_range(key, raw, 1, 20)
+    if key == "uploads_per_day":
+        return _int_in_range(key, raw, 1, 24)
+    if key == "upload_hours":
+        found = re.fullmatch(r"(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})", str(raw).strip())
+        first, last = (int(found[1]), int(found[2])) if found else (0, 0)
+        if not 0 <= first < last <= 24:
+            raise ValueError("upload_hours must be two hours from 0 to 24, like 10-22")
+        return f"{first}-{last}"
+    if key == "time_zone":
+        value = str(raw).strip()
+        try:
+            if value:
+                ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            raise ValueError("time_zone must be a name like Europe/London or America/New_York") from None
+        return value
     if key == "cache_days":
         return _int_in_range(key, raw, 1, 60)
     if key == "download_quality":
@@ -99,12 +132,17 @@ def validate_setting(key: str, raw: Any) -> Any:
         if value not in DOWNLOAD_QUALITIES:
             raise ValueError(f"download_quality must be one of {', '.join(map(str, DOWNLOAD_QUALITIES))}")
         return value
-    if key in ("llm_enabled", "idle_hands", "whisper_on_pc"):
+    if key in ("llm_enabled", "idle_hands", "whisper_on_pc", "uploads_paused"):
         return _bool(key, raw)
     if key == "whisper_model":
         value = str(raw).strip().lower()
         if value not in WHISPER_MODELS:
             raise ValueError(f"whisper_model must be one of {', '.join(WHISPER_MODELS)}")
+        return value
+    if key == "upload_privacy":
+        value = str(raw).strip().lower()
+        if value not in PRIVACIES:
+            raise ValueError(f"upload_privacy must be one of {', '.join(PRIVACIES)}")
         return value
     if key == "edit_style":
         value = str(raw).strip().lower()

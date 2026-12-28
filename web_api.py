@@ -19,6 +19,8 @@ from bot_api import _error, _float, _read_reason, add_settings_routes, cached_vo
 from clip_text import text_fields
 from pipeline.exceptions import PipelineError
 from settings_schema import validate_setting
+from upload_queue import upload_view
+from youtube import YouTubeError
 
 MAX_LINKS = 25
 
@@ -64,7 +66,9 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
     def _status(job) -> str:
         return job.status.value if isinstance(job.status, JobStatus) else str(job.status)
 
-    def _clip_view(job, clip: dict) -> dict:
+    def _clip_view(job, clip: dict, times: dict | None = None) -> dict:
+        if times is None:
+            times = server.uploads.times() if server.uploads else {}
         start, end = _float(clip.get("start")), _float(clip.get("end"))
         short = clip.get("vertical_path") or ""
         has_short = clip.get("vertical_status") == "done" and os.path.isfile(short)
@@ -87,6 +91,7 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
             "short_error": clip.get("short_error", ""),
             "has_short": has_short,
             "uploaded_at": clip.get("uploaded_at", 0.0),
+            "upload": upload_view(clip, times.get(clip.get("clip_id"), 0.0)),
             "facecam": clip.get("facecam"), "facecam_set": "facecam" in clip,
             "video_url": f"{base}/video?v={version}" if has_short else f"{base}/video?original=1",
             "original_url": f"{base}/video?original=1",
@@ -123,7 +128,8 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         return jsonify({
             "jobs": [_job_view(j, places.get(j.job_id, 0)) for j in jobs],
             "to_review": sum(c.get("review", "unreviewed") == "unreviewed" for c in clips),
-            "ready": sum(c.get("review") == "kept" and not c.get("uploaded_at") for c in clips),
+            "ready": sum(c.get("review") == "kept" and not c.get("uploaded_at")
+                         and not c.get("upload_status") in ("queued", "uploading") for c in clips),
         })
 
     @bp.post("/batches")
@@ -231,7 +237,8 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
     def clips():
         """Every clip: newest VOD first, best clip first within it."""
         jobs = sorted(server._all_jobs(), key=lambda j: -j.created_at)
-        return jsonify({"clips": [_clip_view(j, c) for j in jobs for c in list(j.result_clips)]})
+        times = server.uploads.times() if server.uploads else {}
+        return jsonify({"clips": [_clip_view(j, c, times) for j in jobs for c in list(j.result_clips)]})
 
     @bp.patch("/clips/<clip_id>")
     def edit(clip_id):
@@ -266,10 +273,12 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         done = 0
         for clip_id in ids:
             found = server._find_clip(str(clip_id))
-            if found is None or found[1].get("review") != "kept":
+            if found is None or found[1].get("review") != "kept" or \
+                    found[1].get("upload_status") == "uploading":
                 continue
             with server._review_lock:
-                found[1]["uploaded_at"] = when
+                # Moved back, it can be uploaded again; marked by hand, it needn't be
+                found[1].update(uploaded_at=when, upload_status="", youtube_id="")
             server._persist(found[0])
             done += 1
         return jsonify({"changed": done})
@@ -349,12 +358,83 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         job, clip = found
         if clip.get("vertical_status") in ("queued", "running"):
             return _error("Wait until its Short is finished", 400)
+        if clip.get("upload_status") == "uploading":
+            return _error("Wait until its upload is finished", 400)
         with server._review_lock:
             _deleted, errors = server._delete_clip_files(clip)
             if clip in job.result_clips:
                 job.result_clips.remove(clip)
         server._persist(job)
         return jsonify({"clip_id": clip_id, "errors": errors})
+
+    # -- YouTube -------------------------------------------------------------
+
+    def _youtube_view():
+        settings = server._current_settings()
+        return jsonify({**server.uploads.youtube.status(), "note": server.uploads.note,
+                        "waiting": len(server.uploads.waiting()), "paused": settings["uploads_paused"]})
+
+    def _youtube_error():
+        """Why a YouTube change can't be made. Asking for JSON keeps other
+        websites from sending one through your browser."""
+        if server.uploads is None:
+            return _error("The server has no data directory", 503)
+        return None if request.is_json else _error("Send JSON", 400)
+
+    @bp.get("/youtube")
+    def youtube_status():
+        if server.uploads is None:
+            return _error("The server has no data directory", 503)
+        return _youtube_view()
+
+    @bp.post("/youtube/connect")
+    def youtube_connect():
+        """Start signing in. The browser's time zone is saved if none is set."""
+        err = _youtube_error()
+        if err:
+            return err
+        try:
+            server.uploads.youtube.connect()
+        except YouTubeError as exc:
+            return _error(str(exc), 400)
+        server.uploads.blocked_until = 0.0
+        if not server._current_settings()["time_zone"]:
+            try:
+                server._store.update_settings({"time_zone": _body().get("time_zone") or ""})
+            except ValueError:
+                pass  # a zone this server doesn't know: stays UTC
+        return _youtube_view()
+
+    @bp.post("/youtube/disconnect")
+    def youtube_disconnect():
+        err = _youtube_error()
+        if err:
+            return err
+        server.uploads.youtube.disconnect()
+        return _youtube_view()
+
+    @bp.post("/clips/upload")
+    def upload():
+        """Put clips in the YouTube queue, or take them out with ``upload: false``."""
+        err = _youtube_error()
+        if err:
+            return err
+        ids = _body().get("clip_ids")
+        if not isinstance(ids, list) or not ids:
+            return _error("Pick at least one clip", 400)
+        change = server.uploads.add if _body().get("upload", True) else server.uploads.remove
+        done, problem = 0, ""
+        for clip_id in ids:
+            try:
+                change(str(clip_id))
+                done += 1
+            except KeyError:
+                problem = "That clip is gone"
+            except ValueError as exc:
+                problem = str(exc)
+        if not done:
+            return _error(problem, 400)
+        return jsonify({"changed": done, "problem": problem})
 
     # -- Ready folders -------------------------------------------------------
 

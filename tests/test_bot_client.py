@@ -14,7 +14,7 @@ CFG = BotConfig(token="t", guild_id=1234, api_url="http://app:6800", api_token="
 def test_build_client_registers_commands_for_guild_only():
     client = build_client(CFG)
     guild_cmds = client.tree.get_commands(guild=discord.Object(CFG.guild_id))
-    assert sorted(c.name for c in guild_cmds) == ["cache", "cancel", "clip", "edit", "jobs", "settings", "tags"]
+    assert sorted(c.name for c in guild_cmds) == ["cache", "cancel", "clip", "edit", "jobs", "settings", "tags", "upload", "uploads"]
     assert client.tree.get_commands() == []
 
     settings = next(c for c in guild_cmds if c.name == "settings")
@@ -70,8 +70,9 @@ class FakeChannel:
         self.sent = []
         self.message = message
 
-    async def send(self, content=None, file=None):
+    async def send(self, content=None, file=None, view=None):
         msg = FakeMessage(content, file)
+        msg.view = view
         self.sent.append(msg)
         return msg
 
@@ -316,8 +317,9 @@ class FakeFollowup:
     def __init__(self, log):
         self.log = log
 
-    async def send(self, content, ephemeral=False):
+    async def send(self, content, ephemeral=False, view=None):
         self.log.append(("followup", content, ephemeral))
+        self.view = view
 
 
 class FakeThreadingChannel(FakeChannel):
@@ -612,3 +614,60 @@ def test_sync_drops_deleted_messages_but_retries_other_errors(monkeypatch):
     client.api.pending = [{**client.api.clip, "sync": "s"}]
     asyncio.run(client.sync_messages())
     assert len(client.api.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# YouTube uploads
+# ---------------------------------------------------------------------------
+
+def _button_id(view):
+    return view.children[0].custom_id
+
+
+def test_clip_posts_have_an_upload_button_that_queues():
+    client = build_client(CFG)
+    client.api = FakeApi(previews={"c1": b"mp4"})
+    channel = FakeChannel()
+    asyncio.run(client._post_clips(_job("done", [_clip(1), _clip(2)]), channel))
+    assert [_button_id(m.view) for m in channel.sent] == ["upload:c1", "upload:c2"]
+
+    async def upload(clip_id):
+        return {"clip_id": clip_id, "title": "Big win", "upload": {"status": "queued", "at": 1.0}}
+
+    async def nothing():
+        return []
+    client.api.upload, client.api.changed_clips = upload, nothing
+    log = []
+    interaction = SimpleNamespace(guild_id=CFG.guild_id, client=client, response=FakeResponse(log),
+                                  followup=FakeFollowup(log))
+    match = client_mod.ClipButton.__discord_ui_compiled_template__.fullmatch("upload:c1")
+
+    async def press():
+        button = await client_mod.ClipButton.from_custom_id(interaction, None, match)
+        await button.callback(interaction)
+    asyncio.run(press())
+    assert "Big win" in log[-1][1] and _button_id(interaction.followup.view) == "unupload:c1"
+    interaction.guild_id, before = 999, len(log)
+    asyncio.run(press())
+    assert len(log) == before  # another server
+
+
+def test_an_upload_is_announced_once(monkeypatch):
+    client = build_client(CFG)
+    message = FakeMessage("🎬 Clip 1 of 1\n📤 Uploading to YouTube…")
+    channel = FakeChannel(message)
+    monkeypatch.setattr(client, "get_partial_messageable", lambda cid: channel)
+    clip = _clip(1, title="Big win", review="kept", total=1, sync="s", channel_id="6", discord_message_id="5",
+                 upload={"status": "done", "url": "https://youtu.be/x", "note": ""})
+
+    async def changed():
+        return [clip]
+
+    async def synced(clip_id, sync):
+        pass
+    client.api = FakeApi()
+    client.api.changed_clips, client.api.mark_synced = changed, synced
+    asyncio.run(client.sync_messages())
+    asyncio.run(client.sync_messages())
+    assert message.content.endswith("https://youtu.be/x")
+    assert [m.content for m in channel.sent] == ["**Big win**\n📺 On YouTube: https://youtu.be/x"]

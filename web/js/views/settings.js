@@ -7,6 +7,8 @@ const LABELS = {
   llm_enabled: 'LLM judging', llm_model: 'LLM model', download_quality: 'Video quality',
   edit_style: 'Editing', idle_hands: 'Share the PC with Idle Hands',
   whisper_on_pc: 'Transcribe on the PC', cache_days: 'Days to keep VODs and unreviewed Discord clips',
+  uploads_per_day: 'Uploads per day', upload_hours: 'Upload hours', time_zone: 'Time zone',
+  upload_privacy: 'Who can see uploads', uploads_paused: 'Pause uploads',
 };
 const HINTS = {
   whisper_model: 'Bigger is slower and more accurate.',
@@ -14,17 +16,24 @@ const HINTS = {
   edit_style: 'Clean adds cuts, a cold open and zooms. Hype also adds shake and a boom.',
   idle_hands: 'Jobs use the PC’s GPU only when Idle Hands gives them a turn.',
   whisper_on_pc: 'Uses the PC’s NVIDIA card through Idle Hands. The first job sets Whisper up there, which takes a while.',
+  uploads_per_day: 'The most in one day. They go up evenly spread over the upload hours.',
+  upload_hours: 'From and to, on a 24-hour clock, like 10-22.',
+  time_zone: 'Like Europe/London. Empty is UTC.',
+  upload_privacy: 'Used for clips that go up from now on.',
   llm_enabled: 'The LLM picks between clips, sets the cuts and writes the text.',
 };
-const NAMES = { true: 'On', false: 'Off', off: 'Captions only', clean: 'Clean', hype: 'Hype' };
-const LIMITS = { top_n: [1, 20], cache_days: [1, 60] };
+const NAMES = { true: 'On', false: 'Off', off: 'Captions only', clean: 'Clean', hype: 'Hype',
+  public: 'Everyone', unlisted: 'People with the link', private: 'Only you' };
+const UPLOADS = ['uploads_per_day', 'upload_hours', 'time_zone', 'upload_privacy', 'uploads_paused'];
+const LIMITS = { top_n: [1, 20], uploads_per_day: [1, 24], cache_days: [1, 60] };
 
 export async function open(root) {
   const { settings, choices, endpoints } = await api.settings();
   const models = h('datalist', { id: 'models' });
   const modelNote = h('p', { class: 'hint' });
 
-  const inputs = Object.keys(LABELS).filter(key => key in settings).map(key => {
+  const byKey = {};
+  const setting = key => {
     const value = settings[key];
     let input;
     if (choices[key]) {
@@ -45,9 +54,17 @@ export async function open(root) {
         toast(err.message.replace(key, LABELS[key]));
       }
     });
+    byKey[key] = input;
     const el = field(LABELS[key], input, HINTS[key]);
     if (key === 'llm_model') el.append(models, modelNote);
     return el;
+  };
+  const known = Object.keys(LABELS).filter(key => key in settings);
+  const inputs = known.filter(key => !UPLOADS.includes(key)).map(setting);
+  const uploads = known.filter(key => UPLOADS.includes(key)).map(setting);
+  const youtube = youtubeBox(async () => {
+    // Connecting fills in the time zone if there was none
+    byKey.time_zone.value = (await api.settings()).settings.time_zone;
   });
 
   root.append(
@@ -60,6 +77,7 @@ export async function open(root) {
         h('span', { class: 'dim' }, 'Turn on “Transcribe on the PC”, or set WHISPER_URL in .env, to use a graphics card.')),
       h('p', {}, 'Idle Hands: ', endpoints.idle_hands ? h('code', {}, endpoints.idle_hands) : 'not set', ' ',
         h('span', { class: 'dim' }, 'Set IDLE_HANDS_ADDRESS and IDLE_HANDS_KEY in .env to share the PC.'))),
+    h('section', { class: 'youtube' }, h('h2', {}, 'YouTube uploads'), youtube.el, h('div', { class: 'fields' }, uploads)),
     advanced());
 
   api.models().then(({ models: found, error }) => {
@@ -67,6 +85,44 @@ export async function open(root) {
     modelNote.textContent = error ? 'Can’t reach Ollama to list its models.'
       : found.length ? `On that server: ${found.join(', ')}` : 'That server has no models yet.';
   }).catch(() => {});
+  return { close: youtube.close };
+}
+
+/** Signing in to YouTube: shows Google's code and waits for it to be entered. */
+function youtubeBox(connected) {
+  const el = h('div', { class: 'connect', role: 'status' });
+  let timer;
+  let closed = false;
+  const connect = label => h('button', { type: 'button', class: 'primary', onclick: act(async () => {
+    draw(await api.connectYoutube());
+    await connected();
+  }) }, label);
+
+  function draw(state) {
+    if (closed) return;
+    clearTimeout(timer);
+    const problem = (state.problem || state.note) && h('p', { class: 'job-error' }, state.problem || state.note);
+    if (!state.set_up) {
+      el.replaceChildren(h('p', {}, 'Set YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in the server’s .env file first. '
+        + 'The README shows how to get them from Google.'));
+    } else if (state.code) {
+      el.replaceChildren(h('p', {}, 'Open ', h('a', { href: state.code_url, target: '_blank', rel: 'noopener' },
+        state.code_url.replace(/^https:\/\/(www\.)?/, '')), ' on any device, enter this code, and pick your channel:'),
+      h('p', { class: 'code' }, state.code), h('p', { class: 'dim' }, 'Waiting for you to allow it…'));
+      timer = setTimeout(check, 3000);
+    } else if (state.connected) {
+      el.replaceChildren(h('p', {}, 'Connected to ', h('strong', {}, state.channel || 'your channel'), '.'), problem || '',
+        h('button', { type: 'button', onclick: act(async () => draw(await api.disconnectYoutube())) }, 'Disconnect'));
+    } else {
+      el.replaceChildren(h('p', {}, 'Connect your channel to upload clips from Ready and Discord.'), problem || '',
+        connect('Connect YouTube'));
+    }
+  }
+  async function check() {
+    try { draw(await api.youtube()); } catch { if (!closed) timer = setTimeout(check, 6000); }
+  }
+  check();
+  return { el, close() { closed = true; clearTimeout(timer); } };
 }
 
 function advanced() {
