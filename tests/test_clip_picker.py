@@ -8,7 +8,7 @@ import scipy.io.wavfile
 
 from clip_text import clean_hashtags, clean_title, text_fields
 from config import Config
-from pipeline import clip_picker, llm_client
+from pipeline import clip_picker, clip_writer, llm_client
 from pipeline.clip_picker import Loudness, opener_strength, pick_clips, split_sentences, transcript_words
 from pipeline.exceptions import LLMScoringError
 from pipeline.models import ScoredSegment, Segment, Transcript, WordTimestamp
@@ -54,9 +54,16 @@ def _config(**kw):
 
 def _answer(**kw):
     return {"reason": "ok", "hook": 8, "standalone": 8, "payoff": 8, "ending": 8,
-            "better_first_line": 0, "better_last_line": 0, "title": "A title",
-            "description": "It happens.", "hashtags": ["#one", "two"],
-            "hook_caption": "He lost it all", "key_words": ["word"], **kw}
+            "better_first_line": 0, "better_last_line": 0, "key_words": ["word"], **kw}
+
+
+@pytest.fixture(autouse=True)
+def writer(monkeypatch):
+    """The LLM's answer to the title step; tests may change it."""
+    answer = {"titles": ["a title"], "best_title": 1, "description": "It happens.",
+              "hashtags": ["#one", "two"], "hook_caption": "He lost it all"}
+    monkeypatch.setattr(clip_writer, "generate_json", lambda *a: answer)
+    return answer
 
 
 def test_clips_are_short_and_contain_the_loud_moment(tmp_path):
@@ -157,11 +164,11 @@ def test_llm_down_falls_back_to_the_plain_cut(monkeypatch):
     assert len(clips) == 2 and clips[0].judgement is None
 
 
-def test_nonsense_line_numbers_and_captions_are_ignored(monkeypatch):
+def test_nonsense_line_numbers_and_captions_are_ignored(monkeypatch, writer):
     transcript = _stream()
     monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(
-        hook=5, better_first_line=900, better_last_line=-4, hook_caption="one two three four five six seven eight nine",
-        key_words="oops", hashtags=None))
+        hook=5, better_first_line=900, better_last_line=-4, key_words="oops"))
+    writer.update(hook_caption="one two three four five six seven eight nine", hashtags=None)
     clips = pick_clips(_config(llm_enabled=True), _scored(transcript, {24: 0.9}), transcript, 600, None)
     assert clips[0].judgement.hook_caption == ""
     assert clips[0].judgement.key_words == [] and clips[0].judgement.hashtags == []
@@ -232,3 +239,22 @@ def test_start_avoids_the_middle_of_a_sentence():
     start, _ = clip_picker.cut_around(96.0, split_sentences(transcript_words(_transcript(lines))),
                                       Loudness(np.zeros(0)), _config(min_clip_duration=10.0), 300)
     assert start != 84
+
+
+def test_titles_know_the_video_and_the_titles_before_them(tmp_path, monkeypatch):
+    """Only for the chosen clips; a failed answer is asked for once more, then left out."""
+    transcript = _stream()
+    seen = []
+
+    def fake(config, said, why, video_title, used):
+        seen.append((video_title, list(used)))
+        if len(seen) in (2, 4, 5):
+            raise LLMScoringError("down")
+        return clip_writer.ClipText(title=f"title {len(seen)}")
+    monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer())
+    monkeypatch.setattr(clip_picker, "write_text", fake)
+    clips = pick_clips(_config(top_n=3, llm_enabled=True), _scored(transcript, {24: 0.9, 60: 0.8, 99: 0.7}),
+                       transcript, 600, _wav(tmp_path / "a.wav", 600, [100, 240, 400]), video_title="My VOD")
+    assert seen == [("My VOD", []), ("My VOD", ["title 1"]), ("My VOD", ["title 1"]),
+                    ("My VOD", ["title 1", "title 3"]), ("My VOD", ["title 1", "title 3"])]
+    assert [c.judgement.title for c in clips] == ["title 1", "title 3", ""]

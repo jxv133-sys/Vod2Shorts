@@ -15,6 +15,10 @@
   moment, often half a sentence. Clips also avoid starting mid-sentence, and
   recorded whooshes replace the generated one. Add your own in
   `data/sfx/whoosh/`.
+- **Titles that sound like a person:** titles, descriptions, hashtags and the
+  on-screen caption are written in a step of their own. The LLM writes six
+  titles from the clip's own words and picks one; ones that read like a made-up
+  headline are passed over.
 - **Faster reruns:** the LLM's scores and the finished pieces of a transcription
   are saved, so only the final judging of clips is done again. First runs are
   faster too: hook detection no longer asks the LLM about lines it then ignores.

@@ -1113,7 +1113,7 @@ def _score_window_with_llm(
         f"{rubric}\n\n"
         "Respond in EXACTLY this format (no extra text, no preamble):\n"
         "SCORE: <integer 1-10>\n"
-        "TITLE: <catchy YouTube Shorts title, max 60 chars, no quotes>\n"
+        "TITLE: <3 to 8 plain words for what happens or a line that is said, as you would text it to a friend>\n"
         "DESCRIPTION: <1-2 sentences describing what actually happens in the clip>\n"
         "TAGS: <5-8 hashtags e.g. #shorts #viral #funny>"
     )
