@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS state (
 """
 
 JOB_FIELDS = (
-    "id", "source", "source_url", "video_title", "video_path", "status", "error",
+    "id", "source", "source_url", "video_title", "game", "video_path", "status", "error",
     "created_at", "finished_at", "output_dir", "config_options",
     "discord_channel_id", "discord_status_message_id", "clips_posted", "batch_id",
 )

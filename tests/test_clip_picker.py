@@ -246,7 +246,7 @@ def test_titles_know_the_video_and_the_titles_before_them(tmp_path, monkeypatch)
     transcript = _stream()
     seen = []
 
-    def fake(config, said, why, video_title, used):
+    def fake(config, said, why, video_title, used, game):
         seen.append((video_title, list(used)))
         if len(seen) in (2, 4, 5):
             raise LLMScoringError("down")

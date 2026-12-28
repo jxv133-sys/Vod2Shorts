@@ -134,9 +134,10 @@ export async function open(root, params) {
       title: h('input', { type: 'text', maxLength: 100, class: 'title-input', required: true }),
       description: h('textarea', { rows: 5, maxLength: 4000 }),
       hashtags: h('input', { type: 'text', placeholder: '#shorts #gaming' }),
+      game: h('input', { type: 'text', maxLength: 60, placeholder: 'None' }),
     };
-    const shownText = { title: '', description: '', hashtags: '' };
-    const textOf = c => ({ title: c.title, description: c.description, hashtags: c.hashtags.join(' ') });
+    const shownText = { title: '', description: '', hashtags: '', game: '' };
+    const textOf = c => ({ title: c.title, description: c.description, hashtags: c.hashtags.join(' '), game: c.game });
 
     for (const [name, input] of Object.entries(inputs)) {
       input.addEventListener('change', () => save(name));
@@ -151,9 +152,15 @@ export async function open(root, params) {
       if (value === shownText[name]) return;
       saved.textContent = 'Saving…';
       try {
-        const updated = await api.editClip(clip.clip_id, { [name]: value });
-        replace(updated);
-        clip = updated;
+        if (name === 'game') {
+          const vodClips = await api.setGame(clip.clip_id, value);
+          vodClips.forEach(replace);
+          clip = vodClips.find(c => c.clip_id === clip.clip_id) || clip;
+          fill('hashtags', false);
+        } else {
+          clip = await api.editClip(clip.clip_id, { [name]: value });
+          replace(clip);
+        }
         shownText[name] = value;
         if (inputs[name].value === value) fill(name, true);
         saved.textContent = 'Saved';
@@ -228,7 +235,8 @@ export async function open(root, params) {
           h('button', { type: 'button', class: 'quiet', onclick: () => step(1), 'aria-label': 'Next clip' }, '›')),
         problem,
         field('Title', inputs.title), field('Description', inputs.description),
-        field('Hashtags', inputs.hashtags), saved,
+        field('Hashtags', inputs.hashtags),
+        field('Game', inputs.game, 'Its hashtag goes on every clip from this VOD that isn’t uploaded yet.'), saved,
         why, facts, menu,
         h('p', { class: 'keys dim' }, h('kbd', {}, 'K'), ' keep ', h('kbd', {}, 'D'), ' discard ',
           h('kbd', {}, '←'), ' ', h('kbd', {}, '→'), ' move ', h('kbd', {}, 'Space'), ' play')));

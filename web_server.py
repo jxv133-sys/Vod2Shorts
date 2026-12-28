@@ -67,6 +67,7 @@ from pipeline.subtitle_generator import clean_copy_path
 import clip_text
 import ready_export
 import vod_cache
+from pipeline.game_finder import find_game
 from settings_schema import DEFAULT_SETTINGS, validate_setting
 from store import Store
 from upload_queue import UploadQueue
@@ -127,6 +128,7 @@ class Job:
     source: str = "upload"
     source_url: str = ""
     video_title: str = ""
+    game: str = ""  # its hashtag goes on every clip
     # Latest progress event: {"stage", "total", "stage_name", "percentage"}
     progress: dict | None = None
     finished_at: float = 0.0
@@ -334,6 +336,7 @@ def _job_record(job: Job) -> dict:
         "source": job.source,
         "source_url": job.source_url,
         "video_title": job.video_title,
+        "game": job.game,
         "video_path": job.video_path,
         "status": str(job.status.value if isinstance(job.status, JobStatus) else job.status),
         "error": job.error,
@@ -391,6 +394,7 @@ def _load_jobs_from_store() -> None:
         job.source = rec.get("source") or "upload"
         job.source_url = rec.get("source_url") or ""
         job.video_title = rec.get("video_title") or ""
+        job.game = rec.get("game") or ""
         job.discord_channel_id = rec.get("discord_channel_id") or ""
         job.discord_status_message_id = rec.get("discord_status_message_id") or ""
         job.clips_posted = bool(rec.get("clips_posted"))
@@ -483,6 +487,32 @@ def set_clip_text(clip_id: str, changes: dict) -> tuple[Job, dict]:
         _mark_for_discord(clip)
     _persist(job)
     return job, clip
+
+
+def set_vod_game(clip_id: str, game: str) -> Job:
+    """Set the game of a clip's VOD, and swap its hashtag on every clip that
+    isn't on YouTube yet. An empty *game* takes the hashtag off.
+
+    Raises:
+        ValueError: a name no hashtag can be made of.
+        KeyError: no clip with that id.
+    """
+    game = clip_text.clean_title(game)[:60].strip()
+    if game and not clip_text.game_tag(game):
+        raise ValueError("A game's name needs letters or numbers")
+    found = _find_clip(clip_id)
+    if found is None:
+        raise KeyError(clip_id)
+    job = found[0]
+    with _review_lock:
+        old, job.game = job.game, game
+        for clip in job.result_clips:
+            if clip.get("uploaded_at") or clip.get("upload_status") in ("uploading", "done"):
+                continue
+            clip["hashtags"] = clip_text.with_game(clip.get("hashtags"), game, old)
+            _mark_for_discord(clip)
+    _persist(job)
+    return job
 
 
 def remake_short(clip_id: str, facecam=None, set_facecam: bool = False) -> dict:
@@ -1183,11 +1213,15 @@ def _execute_pipeline(job: Job) -> None:
         job.add_progress(4, total_stages, "Selecting Clips", 72)
         log("[ClipSelector] Starting...")
         t0 = time.time()
+        if not job.game:
+            known = sorted({j.game for j in _all_jobs() if j.game})
+            job.game = find_game(job.config, job.video_title, known)
+        log(f"[ClipSelector] Game: {job.game or 'not named in the title'}")
         video_duration = _get_video_duration(job.video_path)
         job.job_config_options["video_duration"] = video_duration
         clips = pick_clips(job.config, scored_segments, transcript, video_duration, wav_path,
                            progress=llm_progress_callback, cancelled=job.cancel_event.is_set,
-                           video_title=job.video_title)
+                           video_title=job.video_title, game=job.game)
         job.release_pc()
         if job.cancel_event.is_set():
             raise _CancelledError()
@@ -1262,7 +1296,8 @@ def _execute_pipeline(job: Job) -> None:
                 "title": clip_text.clean_title(_clip_title(clip, scored_segments)),
                 "description": clip.judgement.description if clip.judgement else "",
                 # None = no suggestion; clip_text.text_fields fills in a default
-                "hashtags": (clip.judgement.hashtags or None) if clip.judgement else None,
+                "hashtags": clip_text.with_game(
+                    (clip.judgement.hashtags or None) if clip.judgement else None, job.game),
                 "reason": clip.judgement.reason if clip.judgement else "",
                 "review": "unreviewed",
                 "reviewed_at": 0.0,

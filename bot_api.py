@@ -17,7 +17,7 @@ from flask import Blueprint, jsonify, request, send_file
 import vod_cache
 from config import default_whisper_url
 from pipeline import gpu_turn
-from clip_text import text_fields
+from clip_text import game_tag, text_fields
 from pipeline.exceptions import PipelineError
 from preview import PreviewTooLarge, make_preview
 from upload_queue import upload_view
@@ -413,6 +413,17 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
         except KeyError:
             return _error("Clip not found", 404)
         return jsonify(_clip_view(clip, job.video_title))
+
+    @bp.post("/clips/<clip_id>/game")
+    def set_game(clip_id):
+        """Set the game of this clip's VOD, on all of its clips."""
+        try:
+            job = server.set_vod_game(clip_id, str(_body().get("game") or ""))
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except KeyError:
+            return _error("Clip not found", 404)
+        return jsonify({"game": job.game, "tag": game_tag(job.game), "video_title": job.video_title})
 
     @bp.get("/clips/changed")
     def changed_clips():

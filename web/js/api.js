@@ -33,6 +33,7 @@ export const api = {
   removeJob: job => call('DELETE', `/jobs/${id(job)}`),
   clips: async () => (await call('GET', '/clips')).clips,
   editClip: (clip, changes) => call('PATCH', `/clips/${id(clip)}`, changes),
+  setGame: async (clip, game) => (await call('POST', `/clips/${id(clip)}/game`, { game })).clips,
   review: (clip, review) => call('POST', `/clips/${id(clip)}/review`, { review }),
   remake: (clip, body = {}) => call('POST', `/clips/${id(clip)}/remake`, body),
   facecam: clip => call('GET', `/clips/${id(clip)}/facecam`),

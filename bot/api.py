@@ -126,6 +126,10 @@ class ApiClient:
         status, body = await self._call("GET", f"/messages/{message_id}", allow=(404,))
         return None if status == 404 else body
 
+    async def set_game(self, clip_id: str, game: str) -> dict:
+        """Set the game of a clip's VOD: ``{game, tag, video_title}``."""
+        return (await self._call("POST", f"/clips/{quote(clip_id, safe='')}/game", json={"game": game}))[1]
+
     # -- YouTube ---------------------------------------------------------------
 
     async def upload(self, clip_id: str) -> dict:
