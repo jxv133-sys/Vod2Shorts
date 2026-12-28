@@ -1,0 +1,5 @@
+All four sounds are CC0 1.0 (public domain, no credit needed):
+https://creativecommons.org/publicdomain/zero/1.0/
+
+whoosh-1 to whoosh-3: "Micro Pack - Organic Wooshes" by Ben Burnes
+whoosh-4: whoosh-medium-medium from SFX Kit by Wyzowl, https://github.com/wyzowl/sfx-kit

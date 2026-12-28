@@ -3,10 +3,11 @@
 import json
 import subprocess
 
+import numpy as np
 import pytest
 
 from config import Config
-from pipeline import edit_renderer
+from pipeline import edit_renderer, edit_sounds
 from pipeline.clip_picker import Loudness
 from pipeline.edit_plan import CaptionWord, EditPlan
 from pipeline.edit_renderer import _fit_facecam, render_plan, render_with_fallback
@@ -105,11 +106,31 @@ def test_facecam_fills_its_strip(tmp_path, w, h):
     assert region.y >= 10 and region.y + region.height <= 10 + h
 
 
-def test_whoosh_plays_only_with_the_users_own_file(tmp_path):
-    from pipeline.edit_sounds import sound_path
-    assert sound_path("whoosh", str(tmp_path)) is None
-    assert sound_path("boom", str(tmp_path)).endswith("boom.wav")
-    own = tmp_path / "sfx" / "whoosh.mp3"
-    own.parent.mkdir()
-    own.write_bytes(b"x")
-    assert sound_path("whoosh", str(tmp_path), str(own.parent)) == str(own)
+def test_whooshes_take_turns_and_peak_on_the_cut(tmp_path):
+    """Ours and the user's; one that can't be read is passed over."""
+    own = tmp_path / "sfx" / "whoosh"
+    own.mkdir(parents=True)
+    # Three seconds, quiet but for a burst at 2 s
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "sine=f=400:d=3,volume='if(between(t,1.95,2.05),1,0.05)':eval=frame",
+                    str(own / "my swoosh.mp3")], check=True)
+    (own / "notes.txt").write_text("not a sound")
+    choices = edit_sounds.whooshes(str(tmp_path / "sfx"))
+    assert len(choices) == 5 and choices[-1].endswith("my swoosh.mp3")
+    path, loudest = edit_sounds.make_whoosh(4, str(tmp_path), str(tmp_path / "sfx"))
+    assert loudest == pytest.approx(0.7, abs=0.01)
+    assert float(_info(path)["audio"]["duration"]) == pytest.approx(1.6, abs=0.05)
+    (own / "my swoosh.mp3").write_bytes(b"broken")
+    assert edit_sounds.make_whoosh(4, str(tmp_path), str(tmp_path / "sfx"))[1] < 0.3  # the first of ours
+
+
+def test_whoosh_is_heard_on_the_cut(tmp_path):
+    source = str(tmp_path / "s.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=320x180:r=30:d=8", "-f", "lavfi",
+                    "-i", "anoisesrc=a=0.002:d=8", "-pix_fmt", "yuv420p", source], check=True)
+    plan = EditPlan("clean", [[5, 7], [0, 4]], teaser=True, sounds=[["whoosh", 1.75]], flash=2.0)
+    out = render_plan(plan, source, str(tmp_path / "o.mp4"), _config(tmp_path))
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", out, "-f", "f32le", "-ac", "1", "-ar", "8000", "-"],
+                         capture_output=True, check=True).stdout
+    level = np.convolve(np.frombuffer(raw, np.float32) ** 2, np.ones(160), "same")
+    assert level.argmax() / 8000 == pytest.approx(2.0, abs=0.08)

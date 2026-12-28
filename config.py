@@ -302,7 +302,7 @@ class Config:
     edit_style: str = "clean"        # "off" | "clean" | "hype"
     short_preset: str = "veryfast"
     short_crf: int = 20
-    sfx_dir: str = ""                # folder with your own whoosh.* / boom.*
+    sfx_dir: str = ""                # folder with your own whoosh/ and boom.*
 
     # Animated subtitle settings
     # Style: "bubble" | "popup" | "highlight" | "karaoke"

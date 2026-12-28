@@ -12,8 +12,16 @@
   `data/sfx/`.
 - **Cold opens only when they make sense:** the LLM picks a whole line that a
   stranger understands, or none. They used to be the 1.8 s around the loudest
-  moment, often half a sentence. Clips also avoid starting mid-sentence, and the
-  generated whoosh is gone (your own `whoosh.wav` still plays).
+  moment, often half a sentence. Clips also avoid starting mid-sentence, and
+  recorded whooshes replace the generated one. Add your own in
+  `data/sfx/whoosh/`.
+- **Titles that sound like a person:** titles, descriptions, hashtags and the
+  on-screen caption are written in a step of their own. The LLM writes six
+  titles from the clip's own words and picks one; ones that read like a made-up
+  headline are passed over.
+- **Faster reruns:** the LLM's scores and the finished pieces of a transcription
+  are saved, so only the final judging of clips is done again. First runs are
+  faster too: hook detection no longer asks the LLM about lines it then ignores.
 - **Mass clip:** paste many links in the web page, or up to 10 in `/clip`.
 - **Ready page:** download a folder per kept clip with `short.mp4` and
   `upload.txt`, and mark clips as uploaded.

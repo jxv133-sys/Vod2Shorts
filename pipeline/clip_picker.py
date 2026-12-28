@@ -20,10 +20,10 @@ from typing import Callable
 import numpy as np
 import scipy.io.wavfile
 
-from clip_text import clean_description, clean_hashtags, clean_title
 from config import Config
 from pipeline.clip_selector import _dedup_by_transcript
 from pipeline.exceptions import LLMScoringError
+from pipeline.clip_writer import write_text
 from pipeline.llm_client import generate_json
 from pipeline.models import Clip, ClipJudgement, ScoredSegment, Transcript, WordTimestamp
 
@@ -241,13 +241,11 @@ JUDGE_SCHEMA = {
     "properties": {
         "reason": _TEXT, "hook": _SCORE, "standalone": _SCORE, "payoff": _SCORE,
         "ending": _SCORE, "better_first_line": {"type": "integer"},
-        "better_last_line": {"type": "integer"}, "teaser_line": {"type": "integer"}, "title": _TEXT, "description": _TEXT,
-        "hashtags": {"type": "array", "items": _TEXT}, "hook_caption": _TEXT,
+        "better_last_line": {"type": "integer"}, "teaser_line": {"type": "integer"},
         "key_words": {"type": "array", "items": _TEXT},
     },
     "required": ["reason", "hook", "standalone", "payoff", "ending", "better_first_line",
-                 "better_last_line", "teaser_line", "title", "description", "hashtags",
-                 "hook_caption", "key_words"],
+                 "better_last_line", "teaser_line", "key_words"],
 }
 
 
@@ -287,14 +285,8 @@ before it and that makes them curious, without giving the payoff away. Most clip
 such line: answer 0 for those. Never pick a reaction, a half sentence, a reply, people
 talking over each other, or a line whose "it" or "that" is unclear.
 
-Then write, for the version you chose:
-- title: under 60 characters, specific to this moment, true to what is said, no hashtags
-- description: 1-2 plain sentences about what happens
-- hashtags: 3 to 5, specific to the game or topic before generic ones
-- hook_caption: up to 6 words shown on screen at the start that raise a question the clip
-  answers. Never claim something the transcript doesn't support. Empty if nothing fits.
-- key_words: up to 5 single words from the transcript worth highlighting in the captions
-- reason: one sentence on why this does or doesn't work
+key_words: up to 5 single words from the transcript worth highlighting in the captions
+reason: one sentence on why this does or doesn't work
 """
 
 
@@ -338,17 +330,10 @@ def judge_cut(clip: Clip, sentences: list[Sentence], loudness: Loudness,
     first, last = near[0], near[-1]
     data = generate_json(config, _judge_prompt(clip, sentences, first, last, loudness, config),
                          JUDGE_SCHEMA)
-    caption = re.sub(r"\s+", " ", str(data.get("hook_caption") or "")).strip(" \"'.")
-    if len(caption.split()) > 8 or len(caption) > 60:
-        caption = ""
     judgement = ClipJudgement(
         hook=_score_of(data, "hook"), standalone=_score_of(data, "standalone"),
         payoff=_score_of(data, "payoff"), ending=_score_of(data, "ending"),
         reason=str(data.get("reason") or "").strip()[:300],
-        title=clean_title(data.get("title")).strip("\"'"),
-        description=clean_description(data.get("description"))[:500],
-        hashtags=clean_hashtags(data.get("hashtags"))[:5],
-        hook_caption=caption,
         key_words=_strings(data.get("key_words"))[:5])
     judgement.teaser = _teaser_line(data.get("teaser_line"), sentences, first, last)
     try:
@@ -391,10 +376,40 @@ def _overlaps(a: Clip, b: Clip) -> bool:
     return a.start < b.end and b.start < a.end
 
 
+def _write_texts(clips: list[Clip], words: list[WordTimestamp], config: Config,
+                 video_title: str, cancelled: Callable[[], bool]) -> None:
+    """Title, description, hashtags and caption for each clip, one after the other so
+    that each can differ from the ones before."""
+    used: list[str] = []
+    for clip in clips:
+        if clip.judgement is None or cancelled():
+            continue
+        said = "\n".join(s.text for s in split_sentences(
+            [w for w in words if w.start >= clip.start - 0.1 and w.end <= clip.end + 0.1]))
+        if not said:
+            continue
+        for last_try in (False, True):
+            try:
+                text = write_text(config, said, clip.judgement.reason, video_title, used)
+                break
+            except LLMScoringError as exc:
+                logger.warning("[Picker] Couldn't write a title for the clip at %.0fs: %s", clip.start, exc)
+                if last_try or cancelled():
+                    text = None
+                    break
+        if text is None:
+            continue
+        j = clip.judgement
+        j.title, j.description, j.hashtags, j.hook_caption = (
+            text.title, text.description, text.hashtags, text.hook_caption)
+        if text.title:
+            used.append(text.title)
+
+
 def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript: Transcript,
                video_duration: float, wav_path: str | None = None,
                progress: Callable[[int, int], None] | None = None,
-               cancelled: Callable[[], bool] = lambda: False) -> list[Clip]:
+               cancelled: Callable[[], bool] = lambda: False, video_title: str = "") -> list[Clip]:
     """The clips to make, best first. May return fewer than ``top_n_clips``.
 
     ``progress(done, total)`` is called as the LLM judges candidates;
@@ -464,6 +479,8 @@ def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript:
         clip.segment_indices = [i for i, s in enumerate(scored_segments)
                                 if s.segment.end > clip.start and s.segment.start < clip.end
                                 ] or clip.segment_indices
+    if config.llm_enabled:
+        _write_texts(chosen, words, config, video_title, cancelled)
     if len(chosen) < config.top_n_clips:
         logger.info("[Picker] Only %d of %d clip(s) were good enough", len(chosen), config.top_n_clips)
     for clip in chosen:

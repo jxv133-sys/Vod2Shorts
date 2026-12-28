@@ -186,8 +186,7 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
     if config.whisper_on_pc:
         segments = transcribe_on_pc(config, wav_path, progress_callback)
     elif config.whisper_url:
-        segments = transcribe_on_server(config.whisper_url, model, config.language,
-                                        wav_path, progress_callback)
+        segments = transcribe_on_server(config, model, wav_path, progress_callback)
     elif _FASTER_WHISPER_AVAILABLE:
         segments = _transcribe_faster_whisper(config, wav_path, progress_callback)
     else:

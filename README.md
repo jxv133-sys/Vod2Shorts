@@ -7,7 +7,7 @@ A self-hosted pipeline that finds the best moments in long videos and turns them
 1. **Audio extraction** — FFmpeg extracts a mono 16kHz WAV from the input video
 2. **Transcription** — faster-whisper (CTranslate2) transcribes speech with timestamps
 3. **Scoring** — each segment is scored on text (keywords, phrases, punctuation), audio energy and volume spikes, and vocal emotion (librosa)
-4. **Picking** — candidates start and end on whole sentences around a loud or high-scoring moment. With an LLM on, it judges each candidate on hook, payoff and whether it makes sense alone, and writes the title, description and hashtags
+4. **Picking** — candidates start and end on whole sentences around a loud or high-scoring moment. With an LLM on, it judges each candidate on hook, payoff and whether it makes sense alone. For the chosen clips it then writes six titles from what is said, picks one, and adds a description and hashtags. Headline-style titles are passed over
 5. **Cutting** — FFmpeg cuts each clip from the source with frame-accurate cuts
 6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out, a cold open when one line works as a teaser, zooms on the peak, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
 7. **Reports** — a `_why_chosen.txt` file is written alongside each clip explaining the selection
@@ -32,8 +32,12 @@ A cold open plays one later line first. The LLM picks it, only whole sentences
 that make sense alone count, and most clips have none. Without an LLM there are
 no cold opens.
 
-There is no sound on the cold open's cut unless you add one. To use your own sounds, put `whoosh.wav` and `boom.wav` (or `.mp3`) in
-`data/sfx/`.
+The cut after a cold open gets a whoosh. Clips take turns between the built-in
+ones and any you put in `data/sfx/whoosh/` (any file name; `.wav`, `.mp3`, `.ogg`,
+`.m4a` or `.flac`). They are all brought to the same loudness, and their loudest
+moment lands on the cut.
+
+To use your own boom, save it as `data/sfx/boom.wav` (or `.mp3`).
 
 ## Requirements
 
@@ -162,6 +166,7 @@ python3 main.py video.mp4 --llm --llm-model llama3.2:1b
 - Transcription speed depends on CPU — a 10-minute video takes ~3-5 minutes on Apple Silicon with the `base` model (faster-whisper with int8 quantization)
 - Subtitle font uses system fonts (Helvetica/Arial on macOS); falls back to a basic font if none found
 - Transcripts are cached in `~/.cache/local-clipper`, keyed by the audio content, Whisper model and language — re-running the same video skips transcription (`--no-cache` forces a fresh run)
+- The LLM's scores for a video and the finished pieces of a transcription are kept there too, in `answers.db`, for 30 days after their last use. A rerun reuses them, and a stopped transcription carries on from the last finished piece. The final judging of each clip (its cut, intro and title) is always done anew
 
 ---
 

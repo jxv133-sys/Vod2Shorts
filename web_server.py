@@ -1176,7 +1176,8 @@ def _execute_pipeline(job: Job) -> None:
         video_duration = _get_video_duration(job.video_path)
         job.job_config_options["video_duration"] = video_duration
         clips = pick_clips(job.config, scored_segments, transcript, video_duration, wav_path,
-                           progress=llm_progress_callback, cancelled=job.cancel_event.is_set)
+                           progress=llm_progress_callback, cancelled=job.cancel_event.is_set,
+                           video_title=job.video_title)
         job.release_pc()
         if job.cancel_event.is_set():
             raise _CancelledError()

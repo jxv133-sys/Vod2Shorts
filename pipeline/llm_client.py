@@ -25,7 +25,7 @@ def _parse_object(text: str) -> dict:
     if start < 0 or end <= start:
         raise LLMScoringError(f"The LLM didn't answer with JSON: {text[:200]!r}")
     try:
-        data = json.loads(text[start:end + 1])
+        data = json.loads(text[start:end + 1], strict=False)  # a raw line break in a string is fine
     except ValueError as exc:
         raise LLMScoringError(f"The LLM answered with broken JSON: {exc}") from exc
     if not isinstance(data, dict):
@@ -33,7 +33,7 @@ def _parse_object(text: str) -> dict:
     return data
 
 
-def generate_json(config: Config, prompt: str, schema: dict) -> dict:
+def generate_json(config: Config, prompt: str, schema: dict, temperature: float = 0.3) -> dict:
     """Ask the model for an object matching *schema*.
 
     ``think`` is off because reasoning models otherwise spend minutes per clip.
@@ -44,7 +44,7 @@ def generate_json(config: Config, prompt: str, schema: dict) -> dict:
     """
     payload = {"model": config.llm_model, "prompt": prompt, "stream": False,
                "format": schema, "think": False,
-               "options": {"temperature": 0.3, "num_ctx": 8192}}
+               "options": {"temperature": temperature, "num_ctx": 8192}}
     try:
         response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=TIMEOUT_SECONDS)
         if response.status_code == 400:
