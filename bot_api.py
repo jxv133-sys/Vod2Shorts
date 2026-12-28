@@ -20,6 +20,7 @@ from pipeline import gpu_turn
 from clip_text import text_fields
 from pipeline.exceptions import PipelineError
 from preview import PreviewTooLarge, make_preview
+from upload_queue import upload_view
 from settings_schema import SETTING_CHOICES, SETTING_DESCRIPTIONS, validate_setting
 
 TOKEN_ENV = "VOD2SHORTS_API_TOKEN"
@@ -158,6 +159,10 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
                 return i
         return 0
 
+    def _upload(clip: dict) -> dict:
+        times = server.uploads.times() if server.uploads and clip.get("upload_status") == "queued" else {}
+        return upload_view(clip, times.get(clip.get("clip_id"), 0.0))
+
     def _clip_view(clip: dict, video_title: str = "") -> dict:
         start, end = _float(clip.get("start")), _float(clip.get("end"))
         return {
@@ -171,6 +176,7 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
             "reason": clip.get("reason") or _read_reason(clip),
             "review": clip.get("review", "unreviewed"),
             "vertical_status": clip.get("vertical_status", "none"),
+            "upload": _upload(clip),
             "discord_message_id": clip.get("discord_message_id", ""),
         }
 
@@ -345,7 +351,8 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
         except KeyError:
             return _error("Clip not found", 404)
         return jsonify({"clip_id": clip_id, "review": clip["review"],
-                        "vertical_status": clip.get("vertical_status", "none")})
+                        "vertical_status": clip.get("vertical_status", "none"),
+                        "upload": _upload(clip)})
 
     @bp.put("/clips/<clip_id>/discord-message")
     def set_message(clip_id):
@@ -440,6 +447,31 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
         job, clip = found
         return jsonify({"job_id": job.job_id, "clip_id": clip["clip_id"],
                         "review": clip.get("review", "unreviewed")})
+
+    # -- YouTube ---------------------------------------------------------------
+
+    @bp.get("/uploads")
+    def upload_queue():
+        """What waits to go up on YouTube, in order."""
+        if server.uploads is None:
+            return _error("The server has no data directory", 503)
+        return jsonify({"clips": [_clip_view(c, j.video_title) for j, c in server.uploads.waiting()],
+                        "connected": server.uploads.youtube.connected, "note": server.uploads.note,
+                        "paused": server._current_settings()["uploads_paused"]})
+
+    @bp.route("/clips/<clip_id>/upload", methods=["POST", "DELETE"])
+    def upload(clip_id):
+        """Put a clip in the upload queue, or take it out."""
+        if server.uploads is None:
+            return _error("The server has no data directory", 503)
+        change = server.uploads.add if request.method == "POST" else server.uploads.remove
+        try:
+            clip = change(clip_id)
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except KeyError:
+            return _error("Clip not found", 404)
+        return jsonify(_clip_view(clip, server._find_clip(clip_id)[0].video_title))
 
     # -- settings and cache ----------------------------------------------------
 

@@ -47,7 +47,9 @@ def test_defaults_match_spec():
     assert DEFAULT_SETTINGS == {
         "top_n": 5, "whisper_model": "base", "language": "auto",
         "llm_enabled": False, "llm_model": "llama3.2:1b",
-        "download_quality": 720, "edit_style": "clean", "cache_days": 10,
+        "download_quality": 720, "edit_style": "clean", "cache_days": 10, "uploads_per_day": 3,
+        "upload_hours": "10-22", "time_zone": "", "upload_privacy": "public",
+        "uploads_paused": False,
         "idle_hands": False, "whisper_on_pc": False,
     }
 

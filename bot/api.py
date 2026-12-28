@@ -126,6 +126,18 @@ class ApiClient:
         status, body = await self._call("GET", f"/messages/{message_id}", allow=(404,))
         return None if status == 404 else body
 
+    # -- YouTube ---------------------------------------------------------------
+
+    async def upload(self, clip_id: str) -> dict:
+        """Put a clip in the YouTube upload queue."""
+        return (await self._call("POST", f"/clips/{quote(clip_id, safe='')}/upload"))[1]
+
+    async def cancel_upload(self, clip_id: str) -> dict:
+        return (await self._call("DELETE", f"/clips/{quote(clip_id, safe='')}/upload"))[1]
+
+    async def uploads(self) -> dict:
+        return (await self._call("GET", "/uploads"))[1]
+
     # -- settings and cache ------------------------------------------------------
 
     async def get_settings(self) -> dict:

@@ -69,6 +69,8 @@ import ready_export
 import vod_cache
 from settings_schema import DEFAULT_SETTINGS, validate_setting
 from store import Store
+from upload_queue import UploadQueue
+from youtube import YouTube
 
 # ---------------------------------------------------------------------------
 # Directories
@@ -304,6 +306,9 @@ def _register_job(job: Job) -> None:
 # Persistence (job history survives restarts)
 # ---------------------------------------------------------------------------
 
+# The YouTube upload queue; None until init_store() runs, like the store
+uploads = None
+
 # None until init_store() runs (in main()); persistence is then a no-op, which
 # keeps the server usable from tests and scripts that never set a data dir.
 _store: Store | None = None
@@ -313,9 +318,10 @@ INTERRUPTED_ERROR = "Server restarted while this job was running"
 
 def init_store(data_dir: Path) -> None:
     """Open (or create) the SQLite store in *data_dir*."""
-    global _store
+    global _store, uploads
     data_dir.mkdir(parents=True, exist_ok=True)
     _store = Store(str(data_dir / "vod2shorts.db"))
+    uploads = UploadQueue(sys.modules[__name__], YouTube(str(data_dir / "youtube.json")))
 
 
 def _current_settings() -> dict:
@@ -496,6 +502,8 @@ def remake_short(clip_id: str, facecam=None, set_facecam: bool = False) -> dict:
     with _review_lock:
         if clip.get("vertical_status") in ("queued", "running"):
             raise ValueError("That Short is already being made")
+        if clip.get("upload_status") == "uploading":
+            raise ValueError("That Short is being uploaded right now")
         if set_facecam:
             clip["facecam"] = facecam
         clip["vertical_status"] = "queued"
@@ -534,6 +542,8 @@ def set_clip_review(clip_id: str, review: str, now: float, by: str = "discord") 
             clip["discard_after"] = now + DISCARD_GRACE_SECONDS
         else:
             clip["discard_after"] = 0.0
+        if review != "kept" and clip.get("upload_status") == "queued":
+            clip["upload_status"] = ""
         if (review == "kept"
                 and clip.get("vertical_status", "none") in ("none", "failed")):
             clip["vertical_status"] = "queued"
@@ -1580,6 +1590,8 @@ def delete_clip(job_id: str, clip_index: int):
         if _stale_clip_ref(job, clip_index):
             return _STALE_CLIP_RESPONSE()
         clip = job.result_clips[clip_index]
+        if clip.get("upload_status") == "uploading":
+            return jsonify({"error": "That Short is being uploaded right now"}), 400
         deleted_files, errors = _delete_clip_files(clip)
         # Remove the clip from the job's result_clips list
         job.result_clips.pop(clip_index)
@@ -3193,6 +3205,7 @@ def main() -> None:
         print(f"Removed {swept} interrupted download(s) from the VOD cache")
     _load_jobs_from_store()
     threading.Thread(target=_maintenance_loop, daemon=True, name="maintenance").start()
+    threading.Thread(target=uploads.run_forever, daemon=True, name="youtube-uploads").start()
 
     if args.no_cleanup_uploads:
         CLEANUP_UPLOADS = False

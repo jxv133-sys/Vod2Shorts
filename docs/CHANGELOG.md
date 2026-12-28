@@ -3,6 +3,10 @@
 ## Better clips, mass clip, new web page - December 2026
 
 ### Added
+- **YouTube uploads:** an Upload button in Ready and under each clip in Discord
+  puts a Short in a queue that goes up a few a day, evenly spread over the hours
+  you choose (`uploads_per_day`, `upload_hours`, `time_zone`,
+  `upload_privacy`, `uploads_paused`). `/uploads` shows the queue.
 - **New clip picking:** clips start and end on whole sentences around a real
   peak. With the LLM on, it judges whole clips on hook, payoff and whether
   they make sense alone, then writes the text.

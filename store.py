@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS vod_cache (
     key TEXT PRIMARY KEY,
     data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 JOB_FIELDS = (
@@ -122,6 +126,19 @@ class Store:
                 [(k, json.dumps(v)) for k, v in validated.items()],
             )
         return self.get_settings()
+
+    # -- small things to remember that aren't settings ---------------------
+
+    def get_value(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set_value(self, key: str, value: Any) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("INSERT INTO state (key, value) VALUES (?, ?) "
+                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                               (key, json.dumps(value)))
 
     # -- VOD cache index ---------------------------------------------------
 

@@ -19,7 +19,8 @@ from discord import app_commands
 from bot.api import ApiClient, ApiError
 from bot.config import BotConfig
 from bot.format import (ACTIVE, NO_PREVIEW, EditThrottle, cache_text, clip_label, clip_text,
-                        fmt_size, jobs_text, preview_note, progress_text, review_footer, settings_text, with_footer)
+                        fmt_size, jobs_text, preview_note, progress_text, review_footer,
+                        settings_text, upload_result, upload_when, uploads_text, with_footer)
 from bot.reactions import DISCARD, KEEP, review_from_counts
 from clip_text import MAX_DESCRIPTION, MAX_HASHTAGS, MAX_TITLE, clean_hashtags
 from settings_schema import DEFAULT_SETTINGS
@@ -58,6 +59,42 @@ class Targets:
     status: Optional[discord.PartialMessage]
     clips: Optional[discord.abc.Messageable]
     thread: Optional[discord.Thread]
+
+
+class ClipButton(discord.ui.DynamicItem[discord.ui.Button],
+                 template=r"(?P<action>upload|unupload):(?P<clip>[\w-]{1,80})"):
+    """The Upload button under a clip, and Take out under its answer. The clip's id
+    is in the button itself, so buttons keep working after the bot restarts."""
+
+    def __init__(self, action: str, clip_id: str) -> None:
+        super().__init__(discord.ui.Button(
+            label="Upload" if action == "upload" else "Take out", custom_id=f"{action}:{clip_id}",
+            emoji="📤" if action == "upload" else None,
+            style=discord.ButtonStyle.primary if action == "upload" else discord.ButtonStyle.secondary))
+        self.action, self.clip_id = action, clip_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match) -> "ClipButton":
+        return cls(match["action"], match["clip"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.guild_id != interaction.client.config.guild_id:
+            return
+        if self.action == "upload":
+            await queue_upload(interaction, self.clip_id)
+            return
+
+        async def text():
+            clip = await interaction.client.api.cancel_upload(self.clip_id)
+            await interaction.client.sync_soon()
+            return f"↩️ Took **{clip['title']}** out of the upload queue"
+        await _deferred(interaction, text)
+
+
+def clip_button(action: str, clip_id: str) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(ClipButton(action, clip_id))
+    return view
 
 
 class GuildOnlyTree(app_commands.CommandTree):
@@ -104,6 +141,7 @@ class VodBot(discord.Client):
     async def setup_hook(self) -> None:
         self._session = aiohttp.ClientSession()
         self.api = ApiClient(self.config.api_url, self.config.api_token, self._session)
+        self.add_dynamic_items(ClipButton)
         await self.tree.sync(guild=self.guild_obj)
         logger.info("Slash commands synced to guild %s", self.config.guild_id)
 
@@ -200,13 +238,24 @@ class VodBot(discord.Client):
                         channel = self.get_partial_messageable(int(clip["channel_id"] or 0))
                         message = await channel.fetch_message(message_id)
                         note = preview_note(message.content)
+                        news = upload_result(clip)
+                        news = "" if news and news in message.content else news
                         await message.edit(content=_clip_post(clip, clip["total"], note))
+                        if news:  # an edit alone notifies nobody
+                            await channel.send(_clamp(f"**{clip['title']}**\n{news}"))
                     except discord.NotFound:
                         pass  # the message was deleted; nothing to update
                     except discord.HTTPException as exc:
                         logger.warning("Couldn't update clip message %s: %s", message_id, exc)
                         continue  # stays pending
                 await self.api.mark_synced(clip["clip_id"], clip["sync"])
+
+    async def sync_soon(self) -> None:
+        """Update messages now if possible; the loop catches up otherwise."""
+        try:
+            await self.sync_messages()
+        except (ApiError, discord.HTTPException) as exc:
+            logger.warning("Clip messages will update later: %s", exc)
 
     async def _set_review(self, job_id: str, clip_id: str, review: str,
                           message: discord.Message) -> None:
@@ -331,15 +380,16 @@ class VodBot(discord.Client):
             message = None
             if data is not None:
                 try:
-                    message = await channel.send(content, file=discord.File(
-                        io.BytesIO(data), filename=f"clip_{clip.get('rank', 0)}.mp4"))
+                    message = await channel.send(
+                        content, view=clip_button("upload", clip["clip_id"]),
+                        file=discord.File(io.BytesIO(data), filename=f"clip_{clip.get('rank', 0)}.mp4"))
                 except discord.HTTPException as exc:
                     logger.warning("Upload of clip %s failed (%s); posting text only",
                                    clip["clip_id"], exc)
                     content = _clip_post(clip, total, NO_PREVIEW)
             if message is None:
                 try:
-                    message = await channel.send(content)
+                    message = await channel.send(content, view=clip_button("upload", clip["clip_id"]))
                 except discord.HTTPException:
                     logger.exception("Couldn't post clip %s", clip["clip_id"])
                     continue
@@ -361,10 +411,7 @@ class VodBot(discord.Client):
     async def save_clip(self, clip_id: str, changes: dict) -> dict:
         """Save an edit and update the clip's message right away."""
         clip = await self.api.edit_clip(clip_id, changes)
-        try:
-            await self.sync_messages()
-        except (ApiError, discord.HTTPException) as exc:
-            logger.warning("Saved, but the message will update later: %s", exc)
+        await self.sync_soon()
         return clip
 
     async def _on_reaction(self, payload: discord.RawReactionActionEvent, added: bool) -> None:
@@ -471,6 +518,19 @@ async def _deferred(interaction: discord.Interaction, make_text) -> None:
     except ApiError as exc:
         text = f"❌ {exc.message}"
     await interaction.followup.send(_clamp(text))
+
+
+async def queue_upload(interaction: discord.Interaction, clip_id: str) -> None:
+    """Queue a clip for YouTube and say when it goes up, with a way to undo it."""
+    await interaction.response.defer(thinking=True)
+    try:
+        clip = await interaction.client.api.upload(clip_id)
+    except ApiError as exc:
+        await interaction.followup.send(_clamp(f"❌ {exc.message}"))
+        return
+    await interaction.followup.send(_clamp(f"📤 **{clip['title']}** {upload_when(clip['upload'])}"),
+                                    view=clip_button("unupload", clip["clip_id"]))
+    await interaction.client.sync_soon()
 
 
 class EditClipModal(discord.ui.Modal):
@@ -694,6 +754,18 @@ def build_client(config: BotConfig) -> VodBot:
             return
         await interaction.response.send_modal(EditClipModal(client, current))
 
+    @app_commands.command(name="upload", description="Upload a clip to YouTube when its turn comes")
+    @app_commands.describe(clip="The clip to upload")
+    @app_commands.autocomplete(clip=clip_choices)
+    async def upload(interaction: discord.Interaction, clip: str) -> None:
+        await queue_upload(interaction, clip.strip() or "-")
+
+    @app_commands.command(name="uploads", description="Show what waits to go up on YouTube, and when")
+    async def uploads(interaction: discord.Interaction) -> None:
+        async def text():
+            return uploads_text(await api().uploads())
+        await _deferred(interaction, text)
+
     tags_group = app_commands.Group(name="tags", description="Add or remove a clip's hashtags")
 
     async def _change_tags(interaction, clip_id: str, tags: str, add: bool) -> None:
@@ -731,6 +803,6 @@ def build_client(config: BotConfig) -> VodBot:
     async def tags_remove(interaction: discord.Interaction, clip: str, tags: str) -> None:
         await _change_tags(interaction, clip, tags, add=False)
 
-    for command in (clip, edit, tags_group, jobs, cancel, settings_group, cache):
+    for command in (clip, edit, tags_group, upload, uploads, jobs, cancel, settings_group, cache):
         client.tree.add_command(command, guild=guild)
     return client

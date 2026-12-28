@@ -201,7 +201,8 @@ It has four pages:
       └── upload.txt      # title, description and hashtags to paste
   ```
 
-  Then mark them as uploaded to clear the list.
+  Then mark them as uploaded to clear the list. Or press **Upload** to have them
+  put on [YouTube](#youtube-uploads) for you.
 - **Settings:** the same saved settings the Discord bot uses, plus advanced
   scoring options kept in your browser.
 
@@ -254,6 +255,8 @@ playlists and Twitch clips are refused with a reason.
 | `/clip link: [clips] [quality] [llm]` | Start a job per link (up to 10); the options override the settings for this run |
 | `/clip cached: [clips] [quality] [llm]` | Start a job from a VOD that's already downloaded (pick it from the list), with no download |
 | `/edit clip:` | Edit a clip's title, description and hashtags in a form |
+| `/upload clip:` | Put a clip in the YouTube upload queue (same as the Upload button under it) |
+| `/uploads` | What waits to go up on YouTube, and when |
 | `/tags add clip: tags:` / `/tags remove clip: tags:` | Add or remove hashtags |
 | `/jobs` | Running and queued jobs |
 | `/cancel job:` | Cancel a job (autocompletes) |
@@ -264,7 +267,7 @@ playlists and Twitch clips are refused with a reason.
 Settings: `top_n` (clips per VOD, 1–20), `whisper_model`, `language`
 (`auto` or a 2-letter code), `llm_enabled`, `llm_model`,
 `download_quality` (360/480/720/1080), `edit_style` (`off`, `clean`, `hype`),
-`cache_days` (1–60). They are stored on the server and shared with the web UI.
+`cache_days` (1–60), and those for [YouTube uploads](#youtube-uploads). They are stored on the server and shared with the web UI.
 
 ### Setting it up
 
@@ -309,6 +312,57 @@ Settings: `top_n` (clips per VOD, 1–20), `whisper_model`, `language`
 The bot API (`/api/bot/...`) is off unless `VOD2SHORTS_API_TOKEN` is set on
 the web server, and every request needs that token. The bot keeps no state
 of its own: restart it any time and it picks up the jobs it was following.
+
+---
+
+## YouTube uploads
+
+Press **Upload** on a clip in Ready, or under it in Discord, and it joins a queue.
+Clips go up one at a time, evenly apart: with 3 a day between 10:00 and 22:00,
+there are 4 hours between them. The first one goes up right away if it's within
+those hours and the last upload was long enough ago. ✅ still only keeps a clip.
+
+The clip's title, description and hashtags at that moment are used. Discord shows
+when it goes up, and gets the link, or the reason it failed. Clips can be taken
+out until they start. A failed one stays in Ready to try again.
+
+| Setting | Default | |
+|---------|---------|---|
+| `uploads_per_day` | 3 | 1–24 |
+| `upload_hours` | 10-22 | From and to, on a 24-hour clock |
+| `time_zone` | your browser's, when you connect | Like `Europe/London` |
+| `upload_privacy` | public | `public`, `unlisted` or `private` |
+| `uploads_paused` | false | Holds the queue |
+
+### Setting it up
+
+It uses your own free Google Cloud project, once:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a
+   project. Under **APIs & Services → Library**, enable **YouTube Data API v3**.
+2. Open **Google Auth Platform** (the consent screen). Give the app a name, choose
+   **External**, and under **Audience** press **Publish app** so it says
+   *In production*. While it says *Testing*, Google ends the sign-in after a week.
+   You don't need to send it in for verification to use it yourself.
+3. Under **Clients**, create a client of the type **TVs and Limited Input
+   devices**. Other types don't work here.
+4. Put its ID and secret in `.env` on the server as `YOUTUBE_CLIENT_ID` and
+   `YOUTUBE_CLIENT_SECRET`, and run `docker compose up -d`. Don't post them in
+   Discord or commit them.
+5. On the web page, open **Settings → YouTube uploads** and set **Who can see
+   uploads** to *Only you* for a first test. Press **Connect YouTube**, open the
+   address it shows on any device, enter the code and pick your channel. Google
+   warns that it hasn't verified the app: that's your own app, so choose
+   **Advanced** and continue.
+6. Upload one clip, check it in YouTube Studio, then set it to *Everyone*.
+
+The sign-in is kept in `data/youtube.json` on the server. Google allows this kind
+of sign-in only with the permission to manage your YouTube videos, not just to
+upload; Vod2Shorts only uploads and reads your channel's name. To take the
+permission back, use your Google Account's third-party access page.
+
+The web page has no login, so anyone on your network can queue uploads. Keep port
+6800 off the internet.
 
 ---
 
