@@ -50,6 +50,7 @@ class Config:
     idle_hands: bool = False            # web jobs take turns for the PC's GPU (pipeline/gpu_turn.py)
     llm_endpoint: str = field(default_factory=_default_llm_endpoint)
     llm_model: str = "llama3"
+    vision_model: str = ""           # looks at frames when llm_model can't see (pipeline/clip_eyes.py)
     # Maximum number of candidate windows sent to the LLM.
     # The scorer picks the top-scoring moments (spaced >= min_clip_duration apart)
     # and calls the LLM once per window — never once per Whisper segment.

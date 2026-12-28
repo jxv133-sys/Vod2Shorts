@@ -1058,6 +1058,7 @@ def _create_url_job(url: str, source: str, options: dict, discord_channel_id: st
     cfg.language = settings["language"]
     cfg.llm_enabled = bool(settings["llm_enabled"])
     cfg.llm_model = settings["llm_model"]
+    cfg.vision_model = settings["vision_model"]
     cfg.whisper_on_pc = bool(settings["whisper_on_pc"])
     cfg.idle_hands = bool(settings["idle_hands"]) or cfg.whisper_on_pc
     # The picker already cuts tightly, and the Short carries the captions; the
@@ -1231,7 +1232,8 @@ def _execute_pipeline(job: Job) -> None:
         job.job_config_options["video_duration"] = video_duration
         clips = pick_clips(job.config, scored_segments, transcript, video_duration, wav_path,
                            progress=llm_progress_callback, cancelled=job.cancel_event.is_set,
-                           video_title=job.video_title, game=job.game)
+                           video_title=job.video_title, game=job.game,
+                           video_path=job.video_path)
         job.release_pc()
         if job.cancel_event.is_set():
             raise _CancelledError()

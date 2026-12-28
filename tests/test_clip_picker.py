@@ -61,7 +61,7 @@ def _answer(**kw):
 def writer(monkeypatch):
     """The LLM's answer to the title step; tests may change it."""
     answer = {"titles": ["a title"], "best_title": 1, "description": "It happens.",
-              "hashtags": ["#one", "two"], "hook_caption": "He lost it all"}
+              "hashtags": ["#one", "two"], "hook_captions": ["He lost it all"]}
     monkeypatch.setattr(clip_writer, "generate_json", lambda *a: answer)
     return answer
 
@@ -168,7 +168,7 @@ def test_nonsense_line_numbers_and_captions_are_ignored(monkeypatch, writer):
     transcript = _stream()
     monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(
         hook=5, better_first_line=900, better_last_line=-4, key_words="oops"))
-    writer.update(hook_caption="one two three four five six seven eight nine", hashtags=None)
+    writer.update(hook_captions=["one two three four five six seven eight nine"], hashtags=None)
     clips = pick_clips(_config(llm_enabled=True), _scored(transcript, {24: 0.9}), transcript, 600, None)
     assert clips[0].judgement.hook_caption == ""
     assert clips[0].judgement.key_words == [] and clips[0].judgement.hashtags == []
@@ -246,7 +246,7 @@ def test_titles_know_the_video_and_the_titles_before_them(tmp_path, monkeypatch)
     transcript = _stream()
     seen = []
 
-    def fake(config, said, why, video_title, used, game):
+    def fake(config, said, why, video_title, used, game, shown):
         seen.append((video_title, list(used)))
         if len(seen) in (2, 4, 5):
             raise LLMScoringError("down")

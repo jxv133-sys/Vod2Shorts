@@ -9,6 +9,11 @@
   `upload_privacy`, `uploads_paused`). `/uploads` shows the queue.
 - **The game's hashtag on every clip:** the LLM works the game out from the VOD's
   title. Correct it per VOD in Review or with `/game`.
+- **The LLM sees the clips:** still frames of each candidate are described by a
+  model that can look at pictures, and the judge and the title writer read that
+  next to the transcript. Jumpscares nobody mentions count, and clips where
+  nothing happens are dropped. The LLM looks itself if it can, otherwise the
+  new `vision_model` setting does (`gemma4:12b`).
 - **New clip picking:** clips start and end on whole sentences around a real
   peak. With the LLM on, it judges whole clips on hook, payoff and whether
   they make sense alone, then writes the text.
