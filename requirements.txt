@@ -3,6 +3,8 @@
 # the test suite also passes with the latest releases (Python 3.11-3.13).
 faster-whisper>=1.2.1
 numpy>=1.26.4
+# Runs the small face detector that finds the facecam (faster-whisper needs it too).
+onnxruntime>=1.17
 scipy>=1.13.1
 requests>=2.32.3
 Pillow>=12.2.0

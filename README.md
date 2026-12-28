@@ -12,6 +12,14 @@ A self-hosted pipeline that finds the best moments in long videos and turns them
 6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out, a cold open that teases the best line, zooms on the peak, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
 7. **Reports** — a `_why_chosen.txt` file is written alongside each clip explaining the selection
 
+### Facecams
+
+Each clip is checked for a facecam: a face that stays in one place. If there is
+one, the camera goes on top of the Short and the game fills the rest. If not,
+the whole picture is shown over a blurred copy of itself; that includes parts
+where the camera fills the screen. When it gets a clip wrong, mark the camera by
+hand under **More** on the Review page, for that clip or the whole VOD.
+
 ### Editing styles
 
 | `edit_style` | What it does |

@@ -15,6 +15,9 @@
   `upload.txt`, and mark clips as uploaded.
 - **Editing clip text** in the web page or with `/edit` and `/tags` in
   Discord; each side shows the other's changes.
+- **Facecams are found by themselves:** a small face detector looks for the
+  camera in every clip. The old check only worked on a black background, so
+  Shorts were made without the camera on top.
 - **Facecam box:** mark the camera by hand and make the Short again.
 - **GPU transcription:** set `WHISPER_URL` to a Whisper server on another
   machine. `/settings show` and the Settings page show it.

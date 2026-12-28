@@ -2580,14 +2580,14 @@ def confirm_placement_endpoint():
                 f"to fit within frame (y={facecam_region.y}, frame_height={frame_height})"
             )
 
-        # Validate area fraction (must be 4%–30% of frame area)
+        # Validate area fraction (the usual range is 1%–30% of the frame)
         # Relax this to just a warning instead of rejection
         frame_area = frame_width * frame_height
         region_area = facecam_region.width * facecam_region.height
         area_fraction = region_area / frame_area
 
         config = Config(work_dir=tempfile.gettempdir())
-        min_fraction = config.facecam_min_area_fraction  # 0.04
+        min_fraction = config.facecam_min_area_fraction
         max_fraction = config.facecam_max_area_fraction  # 0.30
 
         if area_fraction < min_fraction:

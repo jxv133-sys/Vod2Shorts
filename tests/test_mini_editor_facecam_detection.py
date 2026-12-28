@@ -7,7 +7,6 @@ for the Mini Video Editor feature.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -94,35 +93,6 @@ def invalid_area_fraction_region(draw):
     return frame_w, frame_h, x, y, w, h
 
 
-@st.composite
-def valid_cropdetect_output(draw):
-    """
-    Generate a list of (w, h, x, y) crop tuples where the most frequent crop
-    passes area validation for a 1920×1080 frame.
-    """
-    # The dominant crop: a valid pip in the bottom-right of a 1920×1080 frame
-    # area_fraction = 480*270 / (1920*1080) ≈ 0.0625 → valid
-    dominant_w, dominant_h, dominant_x, dominant_y = 480, 270, 1440, 810
-
-    # How many times the dominant crop appears (at least 1)
-    dominant_count = draw(st.integers(min_value=1, max_value=20))
-
-    # Optional noise crops (different dimensions, may or may not be valid)
-    noise_count = draw(st.integers(min_value=0, max_value=max(0, dominant_count - 1)))
-    noise_crops = [(100, 100, 0, 0)] * noise_count  # small, invalid area fraction
-
-    crops = [(dominant_w, dominant_h, dominant_x, dominant_y)] * dominant_count + noise_crops
-    return crops
-
-
-def _build_cropdetect_stderr(crops: list[tuple[int, int, int, int]]) -> str:
-    """Build a fake ffmpeg stderr string from a list of (w, h, x, y) crop tuples."""
-    lines = []
-    for w, h, x, y in crops:
-        lines.append(f"crop={w}:{h}:{x}:{y}")
-    return "\n".join(lines)
-
-
 # ---------------------------------------------------------------------------
 # Property 1: Area fraction validation
 # **Validates: Requirements 3.3, 3.4, 3.5**
@@ -186,90 +156,6 @@ def test_property_1_area_fraction_within_bounds_accepted(data):
         assert result in valid_corners, (
             f"Expected a corner string for area_fraction={area_fraction:.4f} "
             f"(within [0.04, 0.30]), but got {result!r}"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Property 2: Confidence bounds
-# **Validates: Requirements 3.3, 3.4, 3.5**
-# ---------------------------------------------------------------------------
-
-@settings(max_examples=200)
-@given(crops=valid_cropdetect_output())
-def test_property_2_confidence_in_valid_range(crops):
-    """
-    Property 2: For any set of detected crops, confidence should be in [0.0, 1.0].
-
-    This test verifies that the confidence score returned by detect_facecam is
-    always within the valid range [0.0, 1.0], regardless of the cropdetect output.
-
-    **Validates: Requirements 3.3, 3.4, 3.5**
-    """
-    stderr = _build_cropdetect_stderr(crops)
-    relocator = FacecamRelocator()
-    config = DEFAULT_CONFIG
-
-    mock_result = MagicMock()
-    mock_result.stderr = stderr
-
-    with patch("subprocess.run", return_value=mock_result):
-        region = relocator.detect_facecam(
-            clip_path="fake.mp4",
-            frame_width=FRAME_W,
-            frame_height=FRAME_H,
-            config=config,
-        )
-
-    # If a region is detected, confidence must be in [0.0, 1.0]
-    if region is not None:
-        assert 0.0 <= region.confidence <= 1.0, (
-            f"confidence={region.confidence} is outside [0.0, 1.0]"
-        )
-
-
-@settings(max_examples=100)
-@given(
-    dominant_count=st.integers(min_value=1, max_value=100),
-    noise_count=st.integers(min_value=0, max_value=50),
-)
-def test_property_2_confidence_reflects_frequency(dominant_count, noise_count):
-    """
-    Property 2 (extended): Confidence should reflect the frequency of the most
-    common crop relative to the total number of crops.
-
-    This test verifies that confidence = dominant_count / total_count.
-
-    **Validates: Requirements 3.3, 3.4, 3.5**
-    """
-    # Create crops with known frequency distribution
-    dominant_crop = (480, 270, 1440, 810)  # valid area fraction
-    noise_crop = (100, 100, 0, 0)  # invalid area fraction
-    
-    crops = [dominant_crop] * dominant_count + [noise_crop] * noise_count
-    stderr = _build_cropdetect_stderr(crops)
-    
-    relocator = FacecamRelocator()
-    config = DEFAULT_CONFIG
-
-    mock_result = MagicMock()
-    mock_result.stderr = stderr
-
-    with patch("subprocess.run", return_value=mock_result):
-        region = relocator.detect_facecam(
-            clip_path="fake.mp4",
-            frame_width=FRAME_W,
-            frame_height=FRAME_H,
-            config=config,
-        )
-
-    if region is not None:
-        total_count = dominant_count + noise_count
-        expected_confidence = dominant_count / total_count
-        
-        # Allow small floating-point tolerance
-        assert abs(region.confidence - expected_confidence) < 0.001, (
-            f"Expected confidence={expected_confidence:.4f}, "
-            f"but got {region.confidence:.4f}"
         )
 
 
