@@ -258,3 +258,62 @@ def test_titles_know_the_video_and_the_titles_before_them(tmp_path, monkeypatch)
     assert seen == [("My VOD", []), ("My VOD", ["title 1"]), ("My VOD", ["title 1"]),
                     ("My VOD", ["title 1", "title 3"]), ("My VOD", ["title 1", "title 3"])]
     assert [c.judgement.title for c in clips] == ["title 1", "title 3", ""]
+
+
+def _cat_story():
+    """A real miss: shouting, then a story told in a normal voice right after it."""
+    lines = [(76, "Yes, oh, we're playing Warhog."), (79, "We get to have fun."), (82, "Oh my lord."),
+             (84.5, "It's not just Architect for the 18th time in a row."),
+             (88, "Holy shit mom mom get the camera mom we got a plane."),
+             (92, "My cat sat today over my toilet."), (94.2, "People are all sitting on the toilet."),
+             (96.6, "You have your door open to let your cat in while she's sitting on the toilet."),
+             (101, "That's weird man."), (110, "Anyway next round is starting now.")]
+    words = []
+    for i, (start, text) in enumerate(lines):
+        parts = text.split()
+        # Talking goes straight on into the next line, but for the long pause after the story
+        end = min(start + 4, lines[i + 1][0] - 0.1) if i + 1 < len(lines) else start + 3
+        step = (end - start) / len(parts)
+        words += [WordTimestamp(p, start + j * step, start + (j + 1) * step) for j, p in enumerate(parts)]
+    return Transcript([Segment(76, 114, " ".join(w.word for w in words), words=words)])
+
+
+def _loud(peak, seconds=200):
+    levels = np.full(seconds * 10, 0.3)
+    levels[int(peak * 10) - 5:int(peak * 10) + 5] = 1.0
+    return Loudness(levels)
+
+
+def test_a_normal_voice_after_a_shout_is_not_the_end():
+    sentences = split_sentences(transcript_words(_cat_story()))
+    _, end = clip_picker.cut_around(89.0, sentences, _loud(89), _config(min_clip_duration=15.0), 200)
+    assert end > 100  # not at "over my toilet"
+
+
+def test_the_llms_cut_may_leave_the_loud_moment_and_a_fair_score_out(monkeypatch):
+    """Hook 6 used to be too good to move, and a story after the shout was refused."""
+    transcript = _cat_story()
+    texts = [s.text for s in split_sentences(transcript_words(transcript))]
+    first = next(i for i, t in enumerate(texts) if t.startswith("My cat")) + 1
+    last = next(i for i, t in enumerate(texts) if t.startswith("That's weird")) + 1
+    calls = []
+
+    def fake(config, prompt, schema):
+        calls.append(prompt)
+        return _answer(hook=6, better_first_line=first, better_last_line=last)
+    monkeypatch.setattr(clip_picker, "generate_json", fake)
+    monkeypatch.setattr(clip_picker, "CANDIDATES_PER_CLIP", 1)
+    monkeypatch.setattr(clip_picker.Loudness, "from_wav", classmethod(lambda cls, p: _loud(89)))
+    scored = [ScoredSegment(Segment(86, 96, "x"), 0.5, 0.5, 0.0, 0.9)]
+    [clip] = pick_clips(_config(top_n=1, llm_enabled=True), scored, transcript, 200, None)
+    assert len(calls) == 2
+    assert clip.end > 104 and clip.start >= 87.8        # grown back by a line to be long enough
+    assert clip.start <= clip.peak <= clip.end
+
+
+def test_speech_without_punctuation_splits_at_its_longest_pause():
+    words = [WordTimestamp(f"w{i}", i * 0.5 + (0.3 if i >= 9 else 0), i * 0.5 + 0.45 + (0.3 if i >= 9 else 0))
+             for i in range(24)]
+    sentences = split_sentences(words)
+    assert sentences[0].text.split()[-1] == "w8"
+    assert " ".join(s.text for s in sentences).split() == [w.word for w in words]
