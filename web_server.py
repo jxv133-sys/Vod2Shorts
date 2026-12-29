@@ -57,7 +57,7 @@ from pipeline.report_generator import generate_report
 from pipeline.scorer import score_segments
 from pipeline.subtitle_generator import generate_subtitles
 from pipeline.transcriber import transcribe
-from pipeline import gpu_turn, whisper_server
+from pipeline import clip_eyes, gpu_turn, whisper_server
 from pipeline.models import Clip, FacecamRegion, Transcript
 from pipeline.clip_picker import Loudness, pick_clips, transcript_words
 from pipeline.edit_plan import EditPlan, build_plan
@@ -65,6 +65,7 @@ from pipeline.edit_renderer import render_plan, render_with_fallback, video_size
 from pipeline.shorts_formatter import make_vertical, vertical_output_path
 from pipeline.subtitle_generator import clean_copy_path
 import clip_text
+from job_report import JobReport
 import ready_export
 import vod_cache
 from pipeline.game_finder import find_game
@@ -131,6 +132,8 @@ class Job:
     game: str = ""  # its hashtag goes on every clip
     # Latest progress event: {"stage", "total", "stage_name", "percentage"}
     progress: dict | None = None
+    # Steps, moments and problems, for the web page
+    report: JobReport = field(default_factory=JobReport)
     finished_at: float = 0.0
     discord_channel_id: str = ""
     discord_status_message_id: str = ""
@@ -146,6 +149,8 @@ class Job:
 
     def add_log(self, line: str) -> None:
         self.log_lines.append(line)
+        if line != "__DONE__":
+            _save_log_line(self.job_id, line)
         for q in list(self._subscribers):
             try:
                 q.put_nowait(line)
@@ -159,6 +164,8 @@ class Job:
         """
         self.progress = {"stage": stage, "total": total, "stage_name": stage_name,
                          "percentage": percentage}
+        if self.report.step(stage):
+            _persist(self)
         msg = json.dumps({
             "type": "progress",
             "stage": stage,
@@ -179,6 +186,17 @@ class Job:
         if waiting and self.progress:
             return {**self.progress, "stage_name": waiting}
         return self.progress
+
+    def step_fraction(self) -> float:
+        """How much of the current step is done, 0 to 1. 0 when there's no telling."""
+        what, done, total = self.report.doing
+        if total:
+            return min(1.0, done / total)
+        if self.progress and self.progress["stage"] == 0:
+            return self.progress["percentage"] / 100
+        if self.progress and self.progress["stage"] == 2:
+            return max(0.0, (self.progress["percentage"] - 10) / 50)    # it runs from 10 to 60
+        return 0.0
 
     def release_pc(self) -> None:
         if self.pc_hold:
@@ -348,7 +366,47 @@ def _job_record(job: Job) -> dict:
         "discord_status_message_id": job.discord_status_message_id,
         "clips_posted": job.clips_posted,
         "batch_id": job.batch_id,
+        "report": job.report.to_dict(),
     }
+
+
+def _job_file(folder: str, job_id: str, suffix: str) -> Path:
+    """A job's own file in the data folder: its log or its picture."""
+    return DATA_DIR / folder / f"{Path(job_id).name}{suffix}"
+
+
+def _save_log_line(job_id: str, line: str) -> None:
+    """Keep the log for after a restart (no-op without a store)."""
+    if _store is None:
+        return
+    try:
+        path = _job_file("logs", job_id, ".txt")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass    # a full disk is no reason to stop the job
+
+
+def saved_log(job_id: str) -> list[str]:
+    try:
+        return _job_file("logs", job_id, ".txt").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def _save_cover(job: Job) -> None:
+    """A picture of the video for the job's card. Without one the card stays plain."""
+    if _store is None:
+        return
+    frame = clip_eyes.grab_frame(job.video_path, job.report.length * 0.2)
+    if frame:
+        try:
+            path = _job_file("covers", job.job_id, ".jpg")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(frame)
+        except OSError:
+            pass
 
 
 # Snapshot and write happen under one lock, so a save that read the clips
@@ -399,6 +457,7 @@ def _load_jobs_from_store() -> None:
         job.discord_status_message_id = rec.get("discord_status_message_id") or ""
         job.clips_posted = bool(rec.get("clips_posted"))
         job.batch_id = rec.get("batch_id") or ""
+        job.report = JobReport(rec.get("report"))
         for clip in rec.get("clips", []):
             clip["why_chosen"] = ""
             report = clip.get("report_path")
@@ -414,6 +473,9 @@ def _load_jobs_from_store() -> None:
             job.status = JobStatus.FAILED
             job.error = INTERRUPTED_ERROR
             job.finished_at = job.finished_at or time.time()
+            if job.report.steps and not job.report.steps[-1]["end"]:
+                # Nobody knows when it stopped; the time the server was off doesn't count
+                job.report.steps[-1]["end"] = job.report.steps[-1]["start"]
         _register_job(job)
         if interrupted:
             _persist(job)
@@ -444,6 +506,8 @@ def forget_job(job_id: str) -> None:
     if _store is not None:
         with _persist_lock:
             _store.delete_job(job_id)
+        for path in (_job_file("logs", job_id, ".txt"), _job_file("covers", job_id, ".jpg")):
+            path.unlink(missing_ok=True)
 
 
 def _find_clip(clip_id: str) -> tuple[Job, dict] | None:
@@ -1173,6 +1237,10 @@ def _execute_pipeline(job: Job) -> None:
         t0 = time.time()
         wav_path = extract_audio(job.config, job.video_path)
         log(f"[AudioExtractor] Done in {time.time() - t0:.1f}s")
+        video_duration = _get_video_duration(job.video_path)
+        if video_duration < 86400.0:    # what it says when it can't tell
+            job.report.length = video_duration
+        _save_cover(job)
 
         # Stage 2: Transcription (5% → 60%)
         if job.cancel_event.is_set():
@@ -1195,6 +1263,7 @@ def _execute_pipeline(job: Job) -> None:
 
         if not transcript.segments:
             log("[Transcriber] Warning: No speech detected — scoring on audio energy only")
+            job.report.note("No speech was found, so clips were picked by loudness alone.")
 
         # Stage 3: Scoring (60% → 70%)
         if job.cancel_event.is_set():
@@ -1206,13 +1275,18 @@ def _execute_pipeline(job: Job) -> None:
         else:
             job.release_pc()
         t0 = time.time()
+        wanted_llm = job.config.llm_enabled
 
         def llm_progress_callback(current: int, total: int) -> None:
             job.add_llm_progress(current, total)
+            job.report.progress("score" if job.progress["stage"] == 3 else "judge", current, total)
 
         scored_segments = score_segments(job.config, transcript, wav_path,
                                          llm_progress_callback=llm_progress_callback)
         log(f"[Scorer] Done in {time.time() - t0:.1f}s — {len(scored_segments)} segment(s) scored")
+        if wanted_llm and not job.config.llm_enabled:    # the scorer turns it off when it's missing
+            job.report.note(f"{job.config.llm_model} wasn't available on the Ollama server, "
+                            "so clips were picked without the LLM.")
         job.add_progress(3, total_stages, "Scoring Segments", 70)
 
         if not scored_segments:
@@ -1228,12 +1302,11 @@ def _execute_pipeline(job: Job) -> None:
             known = sorted({j.game for j in _all_jobs() if j.game})
             job.game = find_game(job.config, job.video_title, known)
         log(f"[ClipSelector] Game: {job.game or 'not named in the title'}")
-        video_duration = _get_video_duration(job.video_path)
         job.job_config_options["video_duration"] = video_duration
         clips = pick_clips(job.config, scored_segments, transcript, video_duration, wav_path,
                            progress=llm_progress_callback, cancelled=job.cancel_event.is_set,
                            video_title=job.video_title, game=job.game,
-                           video_path=job.video_path)
+                           video_path=job.video_path, report=job.report)
         job.release_pc()
         if job.cancel_event.is_set():
             raise _CancelledError()
@@ -1263,8 +1336,13 @@ def _execute_pipeline(job: Job) -> None:
             if job.cancel_event.is_set():
                 raise _CancelledError()
             job.add_progress(6, total_stages, "Editing Shorts", 77 + int(16 * n / len(clips)))
+            job.report.progress("edit", n, len(clips))
             log(f"[Editor] Editing clip {n + 1} of {len(clips)}")
             shorts.append(_edit_short(job, clip, words, loudness, clip_path))
+        broken = sum(s.get("vertical_status") != "done" for s in shorts)
+        if broken:
+            job.report.note(f"{broken} of {len(shorts)} clips couldn't be made into a Short. "
+                            "Try Make again in Review.")
         log(f"[Editor] Done in {time.time() - t0:.1f}s")
 
         t0 = time.time()
@@ -1355,6 +1433,7 @@ def _execute_pipeline(job: Job) -> None:
         # the streamed log already holds what is needed to debug a failure.
         shutil.rmtree(job.config.work_dir, ignore_errors=True)
 
+        job.report.finish()
         job.finished_at = time.time()
         _persist(job)
 

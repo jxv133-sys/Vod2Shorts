@@ -86,7 +86,7 @@ def _job(job_id="job-1", **kw):
         "status": "done", "error": "", "created_at": 100.0, "finished_at": 200.0,
         "output_dir": "/out/My_VOD_job1", "config_options": {"top_n": 5},
         "discord_channel_id": "123", "discord_status_message_id": "456",
-        "clips_posted": True, "batch_id": "b1",
+        "clips_posted": True, "batch_id": "b1", "report": {"notes": ["n"]},
     }
     rec.update(kw)
     return rec

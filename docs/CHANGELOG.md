@@ -3,6 +3,11 @@
 ## Better clips, mass clip, new web page - December 2026
 
 ### Added
+- **A clearer New batch page:** one slim bar starts VODs, with everything else
+  under Options. Each VOD has a card with what it's doing in numbers, the time so
+  far and roughly left, whether it waits for the PC, and problems in plain words.
+  Finished ones show their clips, why each other moment was dropped (with a link
+  to it in the VOD) and the time per step. This and the log now survive a restart.
 - **YouTube uploads:** an Upload button in Ready and under each clip in Discord
   puts a Short in a queue that goes up a few a day, evenly spread over the hours
   you choose (`uploads_per_day`, `upload_hours`, `time_zone`,
