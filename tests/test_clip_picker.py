@@ -1,6 +1,7 @@
 """Picking: peaks, tight cuts, and the LLM judge (its HTTP call is faked)."""
 
 import json
+import re
 
 import numpy as np
 import pytest
@@ -53,8 +54,9 @@ def _config(**kw):
 
 
 def _answer(**kw):
-    return {"reason": "ok", "hook": 8, "standalone": 8, "payoff": 8, "ending": 8,
-            "better_first_line": 0, "better_last_line": 0, "key_words": ["word"], **kw}
+    """The LLM's answer to both questions: where to cut (0: nowhere) and how good it is."""
+    return {"bit": "a bit", "first_line": 0, "last_line": 0, "reason": "ok", "hook": 8, "standalone": 8, "payoff": 8, "ending": 8,
+            "key_words": ["word"], **kw}
 
 
 @pytest.fixture(autouse=True)
@@ -124,18 +126,21 @@ def test_llm_text_is_used_and_weak_clips_are_dropped(tmp_path, monkeypatch):
     assert all(not (c.start < 100 < c.end) for c in clips)
     assert clips[0].judgement.hashtags == ["#one", "#two"]
     assert clips[0].judgement.hook_caption == "He lost it all"
-    assert len(seen) == 6  # three candidates per clip wanted
+    assert len(seen) == 12  # three candidates per clip wanted, two questions each
 
 
-def test_llm_may_move_a_weak_cut_once(tmp_path, monkeypatch):
+def test_llm_chooses_the_cut_before_it_is_rated(tmp_path, monkeypatch):
     transcript = _stream()
     calls = []
 
     def fake(config, prompt, schema):
         calls.append(prompt)
         if len(calls) == 1:
-            marked = [int(l[2:].split(".")[0]) for l in prompt.splitlines() if l.startswith(">>")]
-            return _answer(hook=3, better_first_line=marked[0] + 1, better_last_line=marked[-1] + 1)
+            # The plain cut's own lines are the ones that start at 0 and end before 25 s
+            times = {int(n): float(t) for n, t in re.findall(r"^(\d+)\. \[([+-][\d.]+)s", prompt, re.M)}
+            start = min(n for n, t in times.items() if t > -0.5)
+            return _answer(first_line=start + 1, last_line=start + 7)
+        assert prompt.count("\n>> ") == 7
         return _answer(hook=9)
     monkeypatch.setattr(clip_picker, "generate_json", fake)
     monkeypatch.setattr(clip_picker, "CANDIDATES_PER_CLIP", 1)
@@ -167,7 +172,7 @@ def test_llm_down_falls_back_to_the_plain_cut(monkeypatch):
 def test_nonsense_line_numbers_and_captions_are_ignored(monkeypatch, writer):
     transcript = _stream()
     monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(
-        hook=5, better_first_line=900, better_last_line=-4, key_words="oops"))
+        hook=5, first_line=900, last_line=-4, key_words="oops"))
     writer.update(hook_captions=["one two three four five six seven eight nine"], hashtags=None)
     clips = pick_clips(_config(llm_enabled=True), _scored(transcript, {24: 0.9}), transcript, 600, None)
     assert clips[0].judgement.hook_caption == ""
@@ -228,7 +233,7 @@ def test_teaser_is_a_whole_line_or_nothing(monkeypatch, line, expected):
     assert len(sentences) == len(lines)
     monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(teaser_line=line))
     clip = clip_picker.Clip(10, 33, 0.5, 1, [], peak=28)
-    judgement, _ = clip_picker.judge_cut(clip, sentences, Loudness(np.zeros(0)), _config())
+    judgement = clip_picker.judge_cut(clip, sentences, Loudness(np.zeros(0)), _config())
     assert judgement.teaser == (pytest.approx(expected) if expected else None)
 
 
@@ -300,7 +305,7 @@ def test_the_llms_cut_may_leave_the_loud_moment_and_a_fair_score_out(monkeypatch
 
     def fake(config, prompt, schema):
         calls.append(prompt)
-        return _answer(hook=6, better_first_line=first, better_last_line=last)
+        return _answer(hook=6, first_line=first, last_line=last)
     monkeypatch.setattr(clip_picker, "generate_json", fake)
     monkeypatch.setattr(clip_picker, "CANDIDATES_PER_CLIP", 1)
     monkeypatch.setattr(clip_picker.Loudness, "from_wav", classmethod(lambda cls, p: _loud(89)))
@@ -332,8 +337,9 @@ def _pick_real(monkeypatch, verdicts):
     transcript = _transcript([(i * 60, f"moment{i} number {i} is this one here.")
                               for i in range(len(verdicts))])
     monkeypatch.setattr(clip_picker, "_dedup_by_transcript", lambda clips, *a: clips)
-    monkeypatch.setattr(clip_picker, "judge_cut", lambda clip, *a: (
-        ClipJudgement(*verdicts[int(clip.peak // 60)]), None))
+    monkeypatch.setattr(clip_picker, "judge_cut", lambda clip, *a:
+                        ClipJudgement(*verdicts[int(clip.peak // 60)]))
+    monkeypatch.setattr(clip_picker, "choose_cut", lambda *a: None)
     scored = _scored(transcript, {i: 1.248 if i == 3 else 0.4 for i in range(len(verdicts))})
     return [int(c.peak // 60) for c in pick_clips(_config(top_n=10, llm_enabled=True), scored, transcript,
                                                   60 * len(verdicts), None)]
@@ -353,15 +359,15 @@ def test_silence_that_editing_cuts_out_does_not_make_a_cut_too_long(monkeypatch)
 
     def judge(config, prompt, schema):
         prompts.append(prompt)
-        return _answer(better_first_line=1, better_last_line=2)
+        return _answer(first_line=1, last_line=2)
     monkeypatch.setattr(clip_picker, "generate_json", judge)
     near = clip_picker.Clip(20, 85.5, 0.9, 1, [], peak=80)     # close enough to see both lines
     quiet, loud = _loud(80), clip_picker.Loudness(np.ones(2000))
-    assert clip_picker.judge_cut(near, sentences, quiet, _config())[1] == (0, 85)
-    assert clip_picker.judge_cut(near, sentences, loud, _config())[1] is None
+    assert clip_picker.choose_cut(near, sentences, quiet, _config()) == (0, 85)
+    assert clip_picker.choose_cut(near, sentences, loud, _config()) is None
     off = _config()
     off.edit_style = "off"
-    assert clip_picker.judge_cut(near, sentences, quiet, off)[1] is None
+    assert clip_picker.choose_cut(near, sentences, quiet, off) is None
     assert "ignore gaps" in prompts[0] and "ignore gaps" not in prompts[-1]
 
 
@@ -376,9 +382,9 @@ def test_a_clip_does_not_stop_while_people_are_still_talking(monkeypatch):
 
     # The LLM stops right on the joke: the replies come with it before more setup does
     monkeypatch.setattr(clip_picker, "generate_json",
-                        lambda *a: _answer(better_first_line=2, better_last_line=4))
+                        lambda *a: _answer(first_line=2, last_line=4))
     clip = clip_picker.Clip(28, 60.7, 0.9, 1, [], peak=40.5)
-    assert clip_picker.judge_cut(clip, sentences, _loud(40), _config(min_clip_duration=15.0))[1] == (32, end_of_talk)
+    assert clip_picker.choose_cut(clip, sentences, _loud(40), _config(min_clip_duration=15.0)) == (32, end_of_talk)
 
 
 def test_the_last_word_gets_a_beat_and_the_llm_can_read_on():
@@ -387,3 +393,44 @@ def test_the_last_word_gets_a_beat_and_the_llm_can_read_on():
     end = clip_picker._pad(10, words[2].end, words, [w.start for w in words], 100)[1]
     assert end == pytest.approx(words[2].end + 1.5)
     assert clip_picker.SEE_AFTER >= clip_picker.MAX_REACTION * 2
+
+
+# The ratings of the 24 moments dropped from a real 80-minute stream
+STRICT = [(3, 4, 3, 4), (2, 4, 2, 3), (3, 6, 4, 4), (2, 2, 2, 3), (3, 2, 3, 4), (3, 2, 4, 3), (3, 4, 3, 4),
+          (3, 4, 4, 3), (2, 3, 4, 3), (2, 4, 3, 3), (2, 2, 3, 4), (2, 1, 2, 2), (2, 3, 2, 3), (3, 4, 4, 3),
+          (3, 4, 3, 4), (3, 4, 3, 4), (3, 2, 3, 3), (2, 2, 3, 2), (3, 2, 4, 3), (3, 4, 3, 4), (2, 2, 4, 3),
+          (2, 3, 3, 4), (3, 2, 3, 4), (3, 2, 4, 4)]
+
+
+def test_a_strict_judge_still_leaves_half_of_what_was_asked_for(monkeypatch):
+    picked = _pick_real(monkeypatch, STRICT)
+    assert len(picked) == 5 and picked[0] == 2 and {7, 13} <= set(picked)     # the best rated ones
+    good = [(8, 8, 8, 8)] * 5
+    assert sorted(_pick_real(monkeypatch, STRICT + good)) == [24, 25, 26, 27, 28]     # no filler needed
+
+
+def test_a_short_cut_never_grows_into_the_middle_of_a_sentence(monkeypatch):
+    lines = [(0, "So this one time I was"), (4, "going to the shop and"), (8, "it was closed."),
+             (12, "Are you a monster?"), (16, "Yes I am a monster."), (20, "Do you pay taxes?"), (40, "Bye.")]
+    sentences = split_sentences(transcript_words(_transcript(lines)))
+    # Too short by a line or two; the story before it begins at 0, "going to" and "it was" don't
+    monkeypatch.setattr(clip_picker, "SENTENCE_PAUSE", 9.0)
+    monkeypatch.setattr(clip_picker, "starts_fresh", lambda s, i: i in (0, 3, 4, 5, 6))
+    monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(first_line=4, last_line=6))
+    clip = clip_picker.Clip(12, 22, 0.9, 1, [], peak=20.5)
+    assert clip_picker.choose_cut(clip, sentences, _loud(20), _config(min_clip_duration=12.0))[0] == 0
+    # An answer that starts inside the sentence goes back to where it begins
+    monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(first_line=2, last_line=6))
+    assert clip_picker.choose_cut(clip, sentences, _loud(20), _config(min_clip_duration=12.0))[0] == 0
+
+
+def test_a_failed_cut_question_keeps_the_plain_cut(monkeypatch):
+    transcript = _stream()
+
+    def fake(config, prompt, schema):
+        if schema is clip_picker.CUT_SCHEMA:
+            raise LLMScoringError("no answer")
+        return _answer()
+    monkeypatch.setattr(clip_picker, "generate_json", fake)
+    clips = pick_clips(_config(llm_enabled=True), _scored(transcript, {24: 0.9}), transcript, 600, None)
+    assert len(clips) == 2 and all(c.judgement.hook == 8 for c in clips)
