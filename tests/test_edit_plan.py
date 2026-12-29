@@ -140,3 +140,55 @@ def test_ass_escapes_and_places_text():
     text = build_ass(build_plan(clip, words, _loud(), "clean"), facecam=True)
     assert r"\{\\POS(0,0)\}" in text and r"\{BAD\}" in text
     assert r"\pos(540,760)" in text
+
+
+# "…j" of the line at 20 ends at 22.95; then nobody speaks until 30
+def _landed(style="clean", *loud, **kw):
+    clip = Clip(10, 34, 0.9, 1, [], peak=kw.pop("peak", 30.5), judgement=_judged(landing=(20.0, 22.95), **kw))
+    return build_plan(clip, WORDS, _loud(*loud, (30, 32, 1.0)), style)
+
+
+def _at(plan, source):
+    """Where *source* plays."""
+    at = 0.0
+    for a, b in plan.ranges[int(plan.teaser):]:
+        if a <= source <= b:
+            return at + source - a
+        at += b - a
+    raise AssertionError(f"{source} was cut")
+
+
+def test_the_punchline_gets_the_zoom_and_a_beat_after_it():
+    plan = _landed()
+    big = [z for z in plan.zooms if z[2] == 1.12]
+    # Its last second and a half, held a little after the last word
+    assert big == [[pytest.approx(_at(plan, 21.45)), pytest.approx(_at(plan, 23.35)), 1.12]]
+    assert len(plan.zooms) == 2             # the loudest moment is far enough away to keep a small one
+    assert any(b == pytest.approx(23.95) for _, b in plan.ranges)      # a second, not 0.15 s
+
+
+def test_the_camera_shows_the_reaction_right_after_the_punchline():
+    plan = _landed("clean", (23.5, 24.0, 0.8))
+    start, end = plan.cam
+    assert start == pytest.approx(_at(plan, 23.4), abs=0.15) and end - start == pytest.approx(1.6)
+    assert all(z[1] <= start or z[0] >= end for z in plan.zooms)
+    assert _landed().cam is None            # nobody reacts within a few seconds
+
+
+def test_without_a_punchline_the_camera_follows_the_peak():
+    plan = build_plan(_clip(judgement=_judged()), WORDS, _loud((30, 32, 1.0)), "clean")
+    # What happened is seen first, then the face
+    assert plan.cam[0] == pytest.approx(_at(plan, 30.9))
+    assert build_plan(_clip(judgement=_judged()), WORDS, _loud((30, 32, 0.4)), "clean").cam is None
+    assert build_plan(_clip(judgement=_judged()), WORDS, _loud((30, 32, 1.0)), "off").cam is None
+
+
+def test_the_camera_never_covers_the_opening_text():
+    early = Clip(10, 34, 0.9, 1, [], peak=10.5, judgement=_judged())
+    assert build_plan(early, WORDS, _loud((10, 11, 1.0)), "clean").cam is None
+
+
+def test_plans_saved_before_the_camera_moments_still_load():
+    old = build_plan(_clip(), WORDS, _loud(), "clean").to_dict()
+    del old["cam"]
+    assert EditPlan.from_dict(old).cam is None

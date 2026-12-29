@@ -270,10 +270,11 @@ JUDGE_SCHEMA = {
     "type": "object",
     "properties": {
         "reason": _TEXT, "hook": _SCORE, "standalone": _SCORE, "payoff": _SCORE,
-        "ending": _SCORE, "teaser_line": {"type": "integer"},
+        "ending": _SCORE, "landing_line": {"type": "integer"}, "teaser_line": {"type": "integer"},
         "key_words": {"type": "array", "items": _TEXT},
     },
-    "required": ["reason", "hook", "standalone", "payoff", "ending", "teaser_line", "key_words"],
+    "required": ["reason", "hook", "standalone", "payoff", "ending", "landing_line", "teaser_line",
+                 "key_words"],
 }
 CUT_SCHEMA = {
     "type": "object",
@@ -387,6 +388,10 @@ get different numbers:
 - payoff: how good is the best thing that is said or happens?
 - ending: does it stop after the payoff and the reaction, not in the middle of them?
 
+landing_line: the number of the one line that makes the bit land: the punchline, the answer nobody
+  expected, or what is said the moment it goes wrong. The camera zooms in on it, so pick the line
+  itself, not the setup before it or the laughing after it. Answer 0 if no single line does it.
+
 teaser_line: one line from later in the clip to play first, before the clip starts over
 from its beginning. It must be a complete sentence that a stranger understands with nothing
 before it and that makes them curious, without giving the payoff away. Most clips have no
@@ -422,6 +427,20 @@ def _teaser_line(answer, sentences: list[Sentence], first: int,
     whole = _finished(line.text) and starts_fresh(sentences, i) and len(line.text.split()) >= 3
     fits = TEASER_LENGTH[0] <= line.end - line.start <= TEASER_LENGTH[1]
     return (line.start, line.end) if whole and fits else None
+
+
+def _landing_line(answer, clip: Clip, sentences: list[Sentence], first: int,
+                  last: int) -> tuple[float, float] | None:
+    """When the line that makes the bit land is said, if it's in the clip."""
+    try:
+        i = first + int(answer) - 1
+    except (TypeError, ValueError):
+        return None
+    if not first <= i <= last:
+        return None
+    line = sentences[i]
+    inside = line.start >= clip.start - 0.2 and line.end <= clip.end + 0.2
+    return (line.start, line.end) if inside else None
 
 
 def _near(clip: Clip, sentences: list[Sentence]) -> tuple[int, int]:
@@ -499,6 +518,7 @@ def judge_cut(clip: Clip, sentences: list[Sentence], loudness: Loudness,
         reason=str(data.get("reason") or "").strip()[:300],
         key_words=_strings(data.get("key_words"))[:5])
     judgement.teaser = _teaser_line(data.get("teaser_line"), sentences, first, last)
+    judgement.landing = _landing_line(data.get("landing_line"), clip, sentences, first, last)
     return judgement
 
 
