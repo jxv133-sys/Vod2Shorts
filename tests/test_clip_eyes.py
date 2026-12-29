@@ -36,7 +36,7 @@ def _answering(monkeypatch, answers):
     """Fake models: *answers* maps a name to the word it reads, or an error."""
     asked = []
 
-    def fake(config, prompt, schema, temperature, model, images):
+    def fake(config, prompt, schema, temperature, model, images, longest):
         asked.append(model)
         picture = _open(images[0]).convert("L")
         assert picture.getextrema() == (0, 255)      # there is something to read
@@ -76,7 +76,7 @@ def test_frame_times_cover_the_cut_and_the_peak():
 
 
 def test_look_matches_answers_to_frames(monkeypatch, video):
-    def fake(config, prompt, schema, temperature, model, images):
+    def fake(config, prompt, schema, temperature, model, images, longest):
         colours = [_open(i).getpixel((160, 90)) for i in images]
         return {"pictures": ["red" if c[0] > c[2] else "blue" for c in colours]}
     monkeypatch.setattr(clip_eyes, "generate_json", fake)
@@ -135,3 +135,33 @@ def test_failing_to_look_never_fails_the_job(monkeypatch):
         raise LLMScoringError("broken")
     clips, prompts, shown = _pick(monkeypatch, "v.mp4", look=look)
     assert len(clips) == 2 and "on screen:" not in prompts[0] and shown == [[], []]
+
+
+def test_a_model_that_gets_stuck_is_asked_again(monkeypatch, video):
+    asked = []
+
+    def fake(config, prompt, schema, temperature, model, images, longest):
+        asked.append((temperature, longest))
+        if len(asked) == 1:
+            raise LLMScoringError("The LLM didn't answer with JSON: STATUS: 1_1_1_1_1")
+        return {"pictures": ["a hallway"] * len(images)}
+    monkeypatch.setattr(clip_eyes, "generate_json", fake)
+    seen = clip_eyes.look(_config(), "gemma", video, 5, 15, 12, 20)
+    assert seen and all(s.text == "a hallway" for s in seen)
+    assert [t for t, _ in asked] == [0.2, 0.7]
+    assert all(100 < longest < 1500 for _, longest in asked)      # it can't go on for minutes
+
+
+def test_the_length_limit_reaches_the_server(monkeypatch):
+    from pipeline import llm_client
+    sent = []
+
+    class Answer:
+        status_code = 200
+
+        def json(self):
+            return {"response": "{}"}
+    monkeypatch.setattr(llm_client.gpu_turn, "post", lambda url, json, timeout: sent.append(json["options"]) or Answer())
+    llm_client.generate_json(_config(), "p", {}, longest=300)
+    llm_client.generate_json(_config(), "p", {})
+    assert sent[0]["num_predict"] == 300 and "num_predict" not in sent[1]

@@ -34,10 +34,12 @@ def _parse_object(text: str) -> dict:
 
 
 def generate_json(config: Config, prompt: str, schema: dict, temperature: float = 0.3,
-                  model: str = "", images: list[str] | None = None) -> dict:
+                  model: str = "", images: list[str] | None = None,
+                  longest: int = 0) -> dict:
     """Ask the model for an object matching *schema*.
 
     *model* replaces the configured LLM; *images* are base64 pictures to look at.
+    *longest* is the most tokens the answer may take, for models that can get stuck.
 
     ``think`` is off because reasoning models otherwise spend minutes per clip.
     Servers that reject ``think`` or a schema get one plain retry.
@@ -50,6 +52,8 @@ def generate_json(config: Config, prompt: str, schema: dict, temperature: float 
                "options": {"temperature": temperature, "num_ctx": 8192}}
     if images:
         payload["images"] = images
+    if longest:
+        payload["options"]["num_predict"] = longest
     try:
         response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=TIMEOUT_SECONDS)
         if response.status_code == 400:
