@@ -111,3 +111,14 @@ class JobReport:
         else:
             now = 0.0   # slower than usual, and no telling how much
         return round(now + sum(later))
+
+
+def time_left(job, jobs) -> float | None:
+    """Seconds until *job* is done, going by earlier ones that ran the same way."""
+    def asked(j) -> int:
+        return int(j.job_config_options.get("top_n") or 0)
+
+    llm = job.job_config_options.get("llm_enabled")
+    past = [(j.report, asked(j)) for j in jobs if j.status == "done" and j.report.steps
+            and j.job_config_options.get("llm_enabled") == llm][-PAST_JOBS:]
+    return job.report.time_left(asked(job), past, job.step_fraction())

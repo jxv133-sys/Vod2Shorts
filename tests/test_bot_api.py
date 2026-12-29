@@ -478,3 +478,26 @@ def test_gui_reviews_are_not_undone_by_old_reactions(server, client):
     web_server.set_clip_review("job-1-c1", "kept", 1.0, by="gui")
     posted = client.get("/api/bot/clips?posted=1", headers=AUTH).get_json()["clips"]
     assert [c["clip_id"] for c in posted] == ["job-1-c2"]
+
+
+def test_a_button_review_is_not_undone_by_old_reactions(server, client):
+    job = _job(server)
+    for clip in job.result_clips:
+        clip["discord_message_id"] = clip["clip_id"]
+    client.post("/api/bot/clips/job-1-c1/review", json={"review": "kept", "button": True}, headers=AUTH)
+    client.post("/api/bot/clips/job-1-c2/review", json={"review": "kept"}, headers=AUTH)
+    posted = client.get("/api/bot/clips?posted=1", headers=AUTH).get_json()["clips"]
+    assert [c["clip_id"] for c in posted] == ["job-1-c2"]
+    changed = client.get("/api/bot/clips/changed", headers=AUTH).get_json()["clips"]
+    assert "job-1-c1" in [c["clip_id"] for c in changed]      # its message is redrawn
+
+
+def test_job_details_for_the_status_card(server, client):
+    job = _job(server, status=JobStatus.RUNNING)
+    job.source_url = "https://www.youtube.com/watch?v=abcdefghijk"
+    job.report.length = 60.0
+    job.report.notes.append("No model could look")
+    view = client.get("/api/bot/jobs/job-1", headers=AUTH).get_json()
+    assert view["cover"].endswith("/abcdefghijk/mqdefault.jpg") and view["length"] == 60.0
+    assert view["notes"] == ["No model could look"] and view["moments"]["checked"] == 0
+    assert view["left"] is None and view["cancelling"] is False

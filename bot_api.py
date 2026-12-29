@@ -15,10 +15,11 @@ from types import ModuleType
 from flask import Blueprint, jsonify, request, send_file
 
 import vod_cache
-from channel_watch import MONTHS
+from channel_watch import MONTHS, video_id
 from config import default_whisper_url
 from pipeline import gpu_turn
 from clip_text import game_tag, text_fields
+from job_report import time_left
 from pipeline.exceptions import PipelineError
 from preview import PreviewTooLarge, make_preview
 from upload_queue import upload_view
@@ -251,6 +252,16 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
             "video_title": job.video_title,
             "source_url": job.source_url,
             "progress": job.current_progress(),
+            "doing": list(job.report.doing),
+            "waiting": job.pc_hold.waiting() if job.pc_hold else "",
+            "left": time_left(job, server._all_jobs()) if job.status == JobStatus.RUNNING else None,
+            "cancelling": job.cancel_event.is_set() and job.status in active,
+            "game": job.game,
+            "length": job.report.length,
+            "elapsed": job.report.elapsed(),
+            "moments": job.report.counts(),
+            "notes": list(job.report.notes),
+            "cover": f"https://i.ytimg.com/vi/{video_id(job.source_url)}/mqdefault.jpg" if video_id(job.source_url) else "",
             "queue_position": _queue_position(job),
             "created_at": job.created_at,
             "finished_at": job.finished_at,
@@ -408,7 +419,10 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
     @bp.post("/clips/<clip_id>/review")
     def review(clip_id):
         try:
-            clip = server.set_clip_review(clip_id, str(_body().get("review") or ""), time.time())
+            body = _body()
+            # A button counts like the web page: the reactions on the message don't undo it
+            clip = server.set_clip_review(clip_id, str(body.get("review") or ""), time.time(),
+                                          by="gui" if body.get("button") is True else "discord")
         except ValueError as exc:
             return _error(str(exc), 400)
         except KeyError:
