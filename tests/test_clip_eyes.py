@@ -96,7 +96,7 @@ def _pick(monkeypatch, video_path, payoff=2, look=None):
     def judge(config, prompt, schema):
         prompts.append(prompt)
         return {"reason": "ok", "hook": 7, "standalone": 7, "payoff": payoff, "ending": 7,
-                "better_first_line": 0, "better_last_line": 0, "teaser_line": 0, "key_words": []}
+                "first_line": 0, "last_line": 0, "teaser_line": 0, "key_words": []}
     monkeypatch.setattr(clip_picker, "generate_json", judge)
     monkeypatch.setattr(clip_picker, "write_text",
                         lambda *a: shown.append(a[-1]) or clip_picker_text())

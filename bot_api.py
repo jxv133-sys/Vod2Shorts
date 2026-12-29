@@ -15,6 +15,7 @@ from types import ModuleType
 from flask import Blueprint, jsonify, request, send_file
 
 import vod_cache
+from channel_watch import MONTHS
 from config import default_whisper_url
 from pipeline import gpu_turn
 from clip_text import game_tag, text_fields
@@ -115,6 +116,28 @@ def add_settings_routes(bp: Blueprint, server: ModuleType) -> None:
             return _error(str(exc), 400)
         return jsonify(_settings_view(settings))
 
+    # -- the channel that's clipped by itself ------------------------------
+
+    @bp.get("/channel")
+    def get_channel():
+        return jsonify(server.channel.view() if server.channel else {"url": ""})
+
+    @bp.put("/channel")
+    def set_channel():
+        if server.channel is None:
+            return _error("The server has no data directory", 503)
+        body = request.get_json(silent=True)
+        body = body if isinstance(body, dict) else {}
+        try:
+            return jsonify(server.channel.set(body.get("url"), body.get("months", MONTHS),
+                                              str(body.get("discord_channel_id") or "")))
+        except (ValueError, PipelineError) as exc:
+            return _error(str(exc), 400)
+
+    @bp.delete("/channel")
+    def stop_channel():
+        return jsonify(server.channel.stop() if server.channel else {"url": ""})
+
     @bp.get("/cache")
     def cache():
         days = int(server._current_settings().get("cache_days", 10))
@@ -146,6 +169,10 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
 
     def _status(job) -> str:
         return job.status.value if isinstance(job.status, JobStatus) else str(job.status)
+
+    def _in_discord(job) -> bool:
+        """Whether the job's clips are posted in Discord."""
+        return job.source == "discord" or (job.source == "channel" and bool(job.discord_channel_id))
 
     def _queued_in_order() -> list:
         queued = [j for j in server._all_jobs() if j.status == JobStatus.QUEUED]
@@ -184,6 +211,7 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
         return {
             "job_id": job.job_id,
             "status": _status(job),
+            "source": job.source,
             "error": job.error,
             "video_title": job.video_title,
             "source_url": job.source_url,
@@ -259,7 +287,7 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
     def list_jobs():
         jobs = sorted(server._all_jobs(), key=lambda j: j.created_at)
         if request.args.get("following"):
-            jobs = [j for j in jobs if j.source == "discord"
+            jobs = [j for j in jobs if _in_discord(j)
                     and (not j.clips_posted or j.status in active)]
         return jsonify({"jobs": [_job_view(j) for j in jobs]})
 
@@ -371,7 +399,7 @@ def create_bot_blueprint(server: ModuleType) -> Blueprint:
         re-read their reactions (some may have been added while it was down)."""
         out = []
         for job in sorted(server._all_jobs(), key=lambda j: j.created_at):
-            if job.source != "discord" or job.status != JobStatus.DONE:
+            if not _in_discord(job) or job.status != JobStatus.DONE:
                 continue
             for clip in job.result_clips:
                 # A review made in the GUI is newer than the reactions

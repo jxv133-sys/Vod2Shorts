@@ -201,6 +201,20 @@ def settings_text(body: dict) -> str:
     return "\n".join(lines)
 
 
+def channel_text(channel: dict) -> str:
+    """How far the channel that's clipped by itself has got."""
+    if not channel.get("url"):
+        return "📺 No channel is set. Pick one with `/channel set`."
+    lines = [f"📺 **{channel['name']}** — {channel['done']} of {channel['total']} VODs clipped"
+             + (f", {channel['failed']} failed" if channel.get("failed") else "")]
+    lines.append(f"Next: {channel['next']}" if channel.get("next") else "New uploads start by themselves.")
+    if channel.get("note"):
+        lines.append(f"⚠️ {channel['note']}")
+    if not channel.get("discord"):
+        lines.append("Clips only show on the web page. Run `/channel set` here to get them in this channel.")
+    return "\n".join(lines)
+
+
 def fmt_size(n: int) -> str:
     for unit, scale in (("GB", 1024 ** 3), ("MB", 1024 ** 2)):
         if n >= scale:

@@ -3,6 +3,16 @@
 ## Better clips, mass clip, new web page - December 2026
 
 ### Added
+- **Clip a whole channel:** set a YouTube channel on the Settings page, or with
+  `/channel set` in Discord to get its clips posted there. New uploads are
+  clipped as they come, and past ones (10 months by default) one at a time when
+  nothing else is running.
+- **Fewer good moments thrown away:** the LLM first says where the best bit near
+  a moment starts and ends, and then rates that cut, instead of rating a rough
+  cut. Its scale fits gaming streams, and misheard words or quiet audio don't
+  count against a clip. A short clip never grows into the middle of a sentence.
+  When few moments are rated good, the best of the rest fill up to half of what
+  you asked for, and the VOD's card says so.
 - **A clearer New batch page:** one slim bar starts VODs, with everything else
   under Options. Each VOD has a card with what it's doing in numbers, the time so
   far and roughly left, whether it waits for the PC, and problems in plain words.

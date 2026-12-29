@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { EXTRAS, clearExtras, loadExtras, saveExtra } from '../options.js';
-import { act, field, h, select, toast } from '../util.js';
+import { act, channelProgress, field, h, select, toast } from '../util.js';
 
 const LABELS = {
   top_n: 'Clips per VOD', whisper_model: 'Transcription model', language: 'Spoken language',
@@ -69,6 +69,8 @@ export async function open(root) {
     byKey.time_zone.value = (await api.settings()).settings.time_zone;
   });
 
+  const channel = channelBox(await api.channel());
+
   root.append(
     h('section', {}, h('h1', {}, 'Settings'),
       h('p', { class: 'dim' }, 'Used by new batches here and by the Discord bot.'),
@@ -79,6 +81,7 @@ export async function open(root) {
         h('span', { class: 'dim' }, 'Turn on “Transcribe on the PC”, or set WHISPER_URL in .env, to use a graphics card.')),
       h('p', {}, 'Idle Hands: ', endpoints.idle_hands ? h('code', {}, endpoints.idle_hands) : 'not set', ' ',
         h('span', { class: 'dim' }, 'Set IDLE_HANDS_ADDRESS and IDLE_HANDS_KEY in .env to share the PC.'))),
+    channel.el,
     h('section', { class: 'youtube' }, h('h2', {}, 'YouTube uploads'), youtube.el, h('div', { class: 'fields' }, uploads)),
     advanced());
 
@@ -87,7 +90,51 @@ export async function open(root) {
     modelNote.textContent = error ? 'Can’t reach Ollama to list its models.'
       : found.length ? `On that server: ${found.join(', ')}` : 'That server has no models yet.';
   }).catch(() => {});
-  return { close: youtube.close };
+  return { close: youtube.close, update: overview => channel.update(overview.channel) };
+}
+
+/** The channel whose videos are clipped without anyone pasting links. */
+function channelBox(state) {
+  const link = h('input', { type: 'text', value: state.url, placeholder: 'https://www.youtube.com/@name', spellcheck: false });
+  const months = h('input', { type: 'number', min: 0, max: 60, value: state.months ?? 10 });
+  const status = h('div', { class: 'channel-status', role: 'status' });
+  const stop = h('button', { type: 'button', onclick: act(async () => {
+    update(await api.stopChannel());
+    toast('Stopped. A VOD that’s being clipped now still finishes.');
+  }) }, 'Stop');
+  const save = h('button', { type: 'submit', class: 'primary' });
+  let shown;
+  function update(now) {
+    if (!now || JSON.stringify(now) === shown) return;
+    shown = JSON.stringify(now);
+    stop.hidden = !now.url;
+    save.textContent = now.url ? 'Save' : 'Clip this channel';
+    status.replaceChildren(...now.url ? [
+      h('p', {}, 'Clipping ', h('a', { href: now.url, target: '_blank', rel: 'noreferrer' }, now.name), `. ${channelProgress(now)}`),
+      now.note && h('p', { class: 'job-error' }, now.note)].filter(Boolean) : []);
+  }
+  const start = act(async () => {
+    save.textContent = 'Reading the channel…';
+    try {
+      const now = await api.setChannel(link.value, months.value);
+      link.value = now.url;
+      shown = '';
+      update(now);
+      toast(`Clipping ${now.name}`);
+    } catch (err) {
+      save.textContent = stop.hidden ? 'Clip this channel' : 'Save';
+      throw err;
+    }
+  });
+  save.addEventListener('click', event => { event.preventDefault(); start.call(save, event); });
+  update(state);
+  return { update, el: h('section', { class: 'youtube' }, h('h2', {}, 'Clip a channel'),
+    h('p', { class: 'dim' }, 'New uploads and past videos are clipped with the settings above, one at a time. '
+      + 'New uploads go before past ones, and links you paste go before both.'),
+    status,
+    h('form', {}, h('div', { class: 'fields' }, field('YouTube channel', link),
+      field('Months of past videos', months, '0 clips new uploads only.')),
+    h('div', { class: 'channel-buttons' }, save, stop))) };
 }
 
 /** Signing in to YouTube: shows Google's code and waits for it to be entered. */

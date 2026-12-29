@@ -130,8 +130,9 @@ def test_every_dropped_moment_says_why(monkeypatch):
     verdicts = [(8, 8, 8, 8), (2, 2, 2, 2), (7, 7, 7, 7), (6, 6, 6, 6)]
     transcript = t._transcript([(i * 60, f"moment{i} number {i} is this one here.") for i in range(4)])
     monkeypatch.setattr(clip_picker, "_dedup_by_transcript", lambda clips, *a: [c for c in clips if c.peak > 30])
-    monkeypatch.setattr(clip_picker, "judge_cut", lambda clip, *a: (
-        ClipJudgement(*verdicts[int(clip.peak // 60)], reason=f"because {int(clip.peak // 60)}"), None))
+    monkeypatch.setattr(clip_picker, "judge_cut", lambda clip, *a:
+                        ClipJudgement(*verdicts[int(clip.peak // 60)], reason=f"because {int(clip.peak // 60)}"))
+    monkeypatch.setattr(clip_picker, "choose_cut", lambda *a: None)
     monkeypatch.setattr(clip_picker, "CANDIDATES_PER_CLIP", 4)
     report = JobReport()
     clip_picker.pick_clips(t._config(top_n=1, llm_enabled=True), t._scored(transcript, dict.fromkeys(range(4), 0.4)),

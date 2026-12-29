@@ -51,7 +51,7 @@ export function batchList(root) {
       el.dataset.key = key;
       el.toggleAttribute('data-single', jobs.length === 1);
       const [title, state, button] = el.firstChild.children;
-      const from = { discord: ' from Discord' }[jobs[0].source] || '';
+      const from = { discord: ' from Discord', channel: ' from your channel' }[jobs[0].source] || '';
       title.textContent = `${jobs.length > 1 ? `${jobs.length} VODs, started` : 'Started'} ${when(jobs[0].created_at)}${from}`;
       state.textContent = jobs.length > 1 ? tally(jobs) : '';
       button.hidden = !jobs[0].batch_id || jobs.filter(j => ACTIVE.includes(j.status) && !j.cancelling).length < 2;
