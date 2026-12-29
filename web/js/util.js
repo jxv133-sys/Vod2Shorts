@@ -78,8 +78,8 @@ export function act(work) {
 /** How far the channel that's clipped by itself has got, in a sentence or two. */
 export function channelProgress(channel) {
   const done = channel.total ? `${channel.done} of ${plural(channel.total, 'VOD')} clipped` : 'No VODs yet';
-  return `${done}${channel.failed ? `, ${channel.failed} failed` : ''}. `
-    + (channel.next ? `Next: ${channel.next}` : 'New uploads start by themselves.');
+  const rest = [channel.failed && `${channel.failed} failed`, channel.skipped && `${channel.skipped} skipped`];
+  return [done, ...rest].filter(Boolean).join(', ');
 }
 
 export function field(label, control, hint) {

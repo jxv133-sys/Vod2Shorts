@@ -767,6 +767,19 @@ def build_client(config: BotConfig) -> VodBot:
             return f"🔁 Clipping everything again.{gone}\n{channel_text(result)}"
         await _deferred(interaction, text)
 
+    @channel_group.command(name="pause", description="Take a break from the channel; links you send still run")
+    @app_commands.describe(now="Also stop the VOD being clipped now; it goes back to the top of the list")
+    async def channel_pause(interaction: discord.Interaction, now: bool = False) -> None:
+        async def text():
+            return channel_text(await api().pause_channel(now))
+        await _deferred(interaction, text)
+
+    @channel_group.command(name="resume", description="Go on with the channel after a pause")
+    async def channel_resume(interaction: discord.Interaction) -> None:
+        async def text():
+            return channel_text(await api().resume_channel())
+        await _deferred(interaction, text)
+
     @channel_group.command(name="stop", description="Stop clipping the channel")
     async def channel_stop(interaction: discord.Interaction) -> None:
         async def text():

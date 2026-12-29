@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { batchExtras } from '../options.js';
-import { act, channelProgress, field, h, plural, select, size, toast } from '../util.js';
+import { act, field, h, plural, select, size, toast } from '../util.js';
+import { channelQueue } from './channel.js';
 import { batchList } from './jobs.js';
 
 const MAX_LINKS = 25;
@@ -8,21 +9,12 @@ const MAX_LINKS = 25;
 export async function open(root) {
   const [{ settings, choices }, cached] = await Promise.all([api.settings(), api.cache()]);
   const batches = h('section', { class: 'batches', 'aria-label': 'Batches' });
-  const channel = h('div', { class: 'channel-line', hidden: true });
-  root.append(starter(settings, choices, cached), channel, batches);
+  const channel = channelQueue();
+  root.append(starter(settings, choices, cached), channel.el, batches);
   const list = batchList(batches);
-  let shown;
   return { close: list.close, update(overview) {
     list.update(overview);
-    const now = overview.channel;
-    if (JSON.stringify(now) === shown) return;
-    shown = JSON.stringify(now);
-    channel.hidden = !now.url;
-    if (now.url) {
-      channel.replaceChildren(
-        h('p', {}, 'Clipping ', h('a', { href: '#settings' }, now.name), `. ${channelProgress(now)}`),
-        now.note ? h('p', { class: 'job-error' }, now.note) : '');
-    }
+    channel.update(overview.channel);
   } };
 }
 

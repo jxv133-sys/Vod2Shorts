@@ -229,7 +229,19 @@ nav a[aria-current] { color: var(--text); border-bottom-color: var(--caption); }
 .channel-buttons { display: flex; gap: 10px; margin-top: 16px; }
 .channel-buttons + .fold, form + .fold { margin-top: 18px; }
 .youtube .fold .check { margin: 10px 0 14px; }
-.channel-line { margin: 0 0 22px; overflow-wrap: anywhere; }
+.up-next { margin-top: 26px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
+.up-next > * + * { margin-top: 10px; }
+.up-next header { display: flex; gap: 8px 14px; align-items: start; justify-content: space-between; }
+.up-next h2 { margin: 0; overflow-wrap: anywhere; }
+.up-next-buttons { display: flex; gap: 4px; flex: none; }
+.up-next ol, .up-next ul { margin-bottom: 0; padding: 0; list-style: none; max-height: 460px; overflow: auto; }
+.up-next li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 14px; align-items: center; min-height: 48px; border-top: 1px solid var(--line); }
+.up-next li a { text-decoration: none; overflow-wrap: anywhere; }
+.up-next li a:hover { text-decoration: underline; }
+@media (max-width: 640px) {
+  .up-next li { grid-template-columns: minmax(0, 1fr) auto; padding-top: 8px; }
+  .up-next li a { grid-column: 1 / -1; }
+}
 
 /* Facecam */
 dialog { width: min(860px, calc(100vw - 24px)); padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--ink); color: var(--text); }

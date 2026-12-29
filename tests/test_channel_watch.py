@@ -280,3 +280,81 @@ def test_clipping_everything_again(watch, tabs, server, client):  # noqa: F811
 
 def test_again_needs_a_channel(watch, client):  # noqa: F811
     assert client.post("/api/channel/again", json={}).status_code == 400
+
+
+def _titles(watch):
+    return [v["title"][-1] for v in watch.queue()["left"]]
+
+
+@pytest.fixture
+def five(watch, tabs):
+    tabs["videos"] = [_entry(name, i) for i, name in enumerate("abcdefg", 1)]
+    watch.set("@jay", 10, now=NOW)
+    return watch
+
+
+def test_a_pause_lets_the_running_vod_finish_and_starts_no_other(five):
+    five.tick(NOW)
+    view = five.pause()
+    assert (view["paused"], view["running"], view["stopping"]) == (True, "VOD a", False)
+    assert (view["done"], view["left"]) == (0, 6)      # the running one is neither
+    assert not web_server._all_jobs()[-1].cancel_event.is_set()
+    _finish()
+    five.tick(NOW)
+    ChannelWatch(web_server).tick(NOW + 90)       # also after a restart
+    assert _jobs() == [("a", "done")] and five.view()["running"] == ""
+    assert five.resume()["paused"] is False
+    five.tick(NOW)
+    assert _jobs()[-1] == ("b", "queued")
+
+
+def test_stopping_it_now_puts_the_vod_back_on_top(five):
+    five.tick(NOW)
+    assert five.pause(now_too=True)["stopping"] is True
+    assert web_server._all_jobs()[-1].cancel_event.is_set()
+    _finish(JobStatus.CANCELLED)
+    five.move("c".ljust(11, "x"), "first")
+    five.tick(NOW)
+    assert _jobs() == [] and _titles(five)[:3] == ["a", "c", "b"] and not five.view()["stopping"]
+    five.resume()
+    five.tick(NOW)
+    assert _jobs() == [("a", "queued")]
+    _finish(JobStatus.CANCELLED)                  # cancelled by hand this time
+    five.tick(NOW)
+    assert _jobs() == [("a", "cancelled"), ("c", "queued")]
+
+
+def test_a_vod_that_finishes_before_it_could_be_stopped_is_done(five):
+    five.tick(NOW)
+    five.pause(now_too=True)
+    _finish()
+    five.tick(NOW)
+    assert "a" not in _titles(five) and not five._load()["back"]
+
+
+def test_the_order_can_be_changed_and_vods_skipped(five, client):  # noqa: F811
+    def move(name, action):
+        return client.post(f"/api/channel/queue/{name.ljust(11, 'x')}", json={"action": action})
+    assert move("e", "first").get_json()["up_next"][0]["title"] == "VOD e"
+    move("d", "first")
+    body = move("a", "skip").get_json()
+    assert [v["title"][-1] for v in body["up_next"]] == ["d", "e", "b", "c", "f"]
+    assert (body["total"], body["left"], body["done"], body["skipped"]) == (6, 6, 0, 1)
+    assert [v["title"] for v in client.get("/api/channel/queue").get_json()["skipped"]] == ["VOD a"]
+    assert move("a", "first").status_code == 400 and move("b", "burn").status_code == 400
+    move("a", "restore")
+    assert _titles(five) == ["d", "e", "a", "b", "c", "f", "g"]
+    five.tick(NOW)
+    assert _jobs() == [("d", "queued")] and move("d", "skip").status_code == 400
+
+
+def test_pausing_from_the_page_and_the_bot(five, client, monkeypatch):  # noqa: F811
+    from bot.format import channel_text
+    monkeypatch.setenv("VOD2SHORTS_API_TOKEN", "t")
+    five.tick(NOW)
+    view = client.post("/api/bot/channel/pause", json={}, headers={"Authorization": "Bearer t"}).get_json()
+    assert "Pausing once VOD a is done" in channel_text(view) and "1. VOD b" in channel_text(view)
+    assert "and 1 more" in channel_text(view)
+    assert "Stopping VOD a" in channel_text(client.post("/api/channel/pause", json={"now": True}).get_json())
+    assert client.post("/api/channel/resume", json={}).get_json()["paused"] is False
+    assert client.get("/api/overview").get_json()["channel"]["paused"] is False

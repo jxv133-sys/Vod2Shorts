@@ -163,6 +163,12 @@ class ApiClient:
     async def channel_again(self, delete_old: bool) -> dict:
         return (await self._call("POST", "/channel/again", json={"delete_old": delete_old}))[1]
 
+    async def pause_channel(self, now: bool) -> dict:
+        return (await self._call("POST", "/channel/pause", json={"now": now}))[1]
+
+    async def resume_channel(self) -> dict:
+        return (await self._call("POST", "/channel/resume", json={}))[1]
+
     async def stop_channel(self) -> dict:
         return (await self._call("DELETE", "/channel"))[1]
 
