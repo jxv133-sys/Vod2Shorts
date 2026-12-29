@@ -237,6 +237,18 @@ def test_teaser_is_a_whole_line_or_nothing(monkeypatch, line, expected):
     assert judgement.teaser == (pytest.approx(expected) if expected else None)
 
 
+@pytest.mark.parametrize("line, expected", [
+    (3, (20, 21.45)), (1, None),               # before the clip starts
+    (0, None), (99, None), (None, None), ("x", None)])
+def test_the_line_that_lands_has_to_be_in_the_clip(monkeypatch, line, expected):
+    lines = [(5, "we were on the bridge."), (13, "so what did you do?"), (20, "I ate the dog food."), (24, "what?")]
+    sentences = split_sentences(transcript_words(_transcript(lines)))
+    monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(landing_line=line))
+    clip = clip_picker.Clip(13, 26, 0.5, 1, [], peak=24)
+    judgement = clip_picker.judge_cut(clip, sentences, Loudness(np.zeros(0)), _config())
+    assert judgement.landing == (pytest.approx(expected) if expected else None)
+
+
 def test_start_avoids_the_middle_of_a_sentence():
     lines = [(81.2, "we should go and look at"), (84, "what he keeps in there honestly."),
              (88, "he walked over there slowly."), (95, "oh no no no he did it right now!"),

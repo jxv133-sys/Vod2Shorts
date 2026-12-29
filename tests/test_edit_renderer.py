@@ -134,3 +134,53 @@ def test_whoosh_is_heard_on_the_cut(tmp_path):
                          capture_output=True, check=True).stdout
     level = np.convolve(np.frombuffer(raw, np.float32) ** 2, np.ones(160), "same")
     assert level.argmax() / 8000 == pytest.approx(2.0, abs=0.08)
+
+
+@pytest.fixture(scope="module")
+def streamer(tmp_path_factory):
+    """Six seconds of blue game with a 320x180 camera at the bottom right, the face left in it."""
+    from pathlib import Path
+    folder = tmp_path_factory.mktemp("cam")
+    path = str(folder / "s.mp4")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=1280x720:r=30:d=6",
+                    "-f", "lavfi", "-i", "color=green:s=320x180:r=30:d=6",
+                    "-loop", "1", "-i", str(Path(__file__).with_name("data") / "astronaut.jpg"), "-filter_complex",
+                    "[2]scale=240:180[p];[1][p]overlay=0:0[c];[0][c]overlay=960:540:shortest=1",
+                    "-pix_fmt", "yuv420p", "-preset", "ultrafast", path], check=True)
+    return path, FacecamRegion(960, 540, 320, 180, "bottom-right", 0.9)
+
+
+def _frame(path, at):
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(at), "-i", path, "-frames:v", "1", "-f", "rawvideo",
+                          "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.uint8).reshape(1920, 1080, 3).astype(int)
+
+
+def _is_blue(frame, y):
+    return frame[y, 540, 2] > 180 and frame[y, 540, 0] < 60
+
+
+def test_the_camera_grows_for_its_moment(streamer, tmp_path):
+    source, region = streamer
+    plan = EditPlan("clean", [[0, 2], [3, 6]], cam=[2.5, 4.0])
+    out = render_plan(plan, source, str(tmp_path / "o.mp4"), _config(tmp_path), region=region)
+    before, during, after = (_frame(out, t) for t in (1.0, 3.2, 4.5))
+    assert _is_blue(before, 750) and not _is_blue(during, 750) and _is_blue(after, 750)
+    x, w = edit_renderer.face_at(out, (0, 0, 1080, 900), [3.0, 3.2, 3.4])
+    assert abs(x - 540) < 120 and w < 1080 / 1.3      # in the middle, and all of it
+
+
+def test_no_camera_moment_without_a_face_in_it(streamer, tmp_path):
+    source, _ = streamer
+    plan = EditPlan("clean", [[0, 4]], cam=[1.0, 2.6])
+    empty = FacecamRegion(0, 0, 320, 180, "top-left", 0.9)
+    assert edit_renderer._cam_crop(plan, source, 0.0, empty, 600) is None
+    assert render_plan(plan, source, str(tmp_path / "o.mp4"), _config(tmp_path), region=empty)
+
+
+def test_the_short_is_made_when_looking_for_the_face_fails(streamer, tmp_path, monkeypatch):
+    def broken(*a):
+        raise RuntimeError("no model")
+    monkeypatch.setattr(edit_renderer, "face_at", broken)
+    plan = EditPlan("clean", [[0, 4]], cam=[1.0, 2.6])
+    assert render_plan(plan, streamer[0], str(tmp_path / "o.mp4"), _config(tmp_path), region=streamer[1])

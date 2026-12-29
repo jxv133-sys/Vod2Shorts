@@ -3,6 +3,14 @@
 ## Better clips, mass clip, new web page - December 2026
 
 ### Added
+- **Editing timed to the joke:** the LLM names the line that makes a bit land. The
+  main zoom goes on the end of that line instead of the loudest moment, and a
+  second of the silence after it stays in. Without such a line it's the loudest
+  moment, as before.
+- **Camera moments:** when there's a loud reaction right after the punchline (or
+  the peak), the facecam grows for 1.6 seconds, centred on the face and as large
+  as the whole face fits. Once per clip at most, never over the opening text, and
+  not when no face is seen in it.
 - **Frame-looking gets unstuck:** a model that starts repeating a counter it read
   on the screen is stopped and asked once more, instead of leaving that moment to
   be judged without a picture.

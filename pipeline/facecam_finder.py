@@ -107,6 +107,30 @@ def find_faces(frame: np.ndarray) -> np.ndarray:
     return np.vstack(found)
 
 
+def face_at(path: str, box: tuple[int, int, int, int], times: list[float]) -> tuple[float, float] | None:
+    """The middle and width, in pixels from the box's left, of the face in *box* (x, y, width,
+    height) of the video at *times*. None if it's missing in half of them."""
+    x, y, w, h = box
+    scale = min(TILE / w, TILE / h)
+    seen = []
+    for time in times:
+        raw = subprocess.run(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{max(0.0, time):.3f}", "-i", path, "-an",
+             "-frames:v", "1", "-vf", f"crop={w}:{h}:{x}:{y},scale={int(w * scale)}:{int(h * scale)},"
+             f"pad={TILE}:{TILE}", "-pix_fmt", "bgr24", "-f", "rawvideo", "-"],
+            capture_output=True, timeout=120).stdout
+        if len(raw) != TILE * TILE * 3:
+            continue
+        faces = _faces_in(np.frombuffer(raw, np.uint8).reshape(TILE, TILE, 3))
+        if len(faces):
+            left, _, wide, _, _ = faces[np.argmax(faces[:, 2])]
+            seen.append(((left + wide / 2) / scale, wide / scale))
+    if len(seen) * 2 <= len(times):
+        return None
+    middle, wide = np.median(seen, axis=0)
+    return float(middle), float(wide)
+
+
 def steady_face(frames: np.ndarray, faces: list[np.ndarray]) -> tuple[float, ...] | None:
     """The face that's in the same place in most frames: x, y, width, height, share of frames."""
     best: tuple[float, ...] | None = None

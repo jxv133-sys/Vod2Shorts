@@ -16,6 +16,7 @@ from pipeline.edit_captions import FONT_DIR, build_ass
 from pipeline.edit_plan import EditPlan
 from pipeline.edit_sounds import make_whoosh, sound_path
 from pipeline.exceptions import ShortsFormattingError
+from pipeline.facecam_finder import face_at
 from pipeline.facecam_relocator import FacecamRelocator
 from pipeline.frame_reformatter import compute_canvas_layout
 from pipeline.models import CanvasLayout, FacecamRegion
@@ -25,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 RENDER_TIMEOUT = 3600
 TARGET_LUFS = -14.0
+CAM_ROOM = 1.5             # the large camera shows this many face widths
+CAM_SHARPEST = 8           # and is never stretched more than this
+CAM_GAIN = 1.25            # it has to get this much larger to be worth it
 STEREO = "aformat=sample_fmts=fltp:channel_layouts=stereo"
 
 
@@ -72,6 +76,42 @@ def _fit_facecam(region: FacecamRegion, layout: CanvasLayout) -> tuple[FacecamRe
         return region, layout
     return region, replace(layout, facecam_height=height, gameplay_y=height,
                            gameplay_height=layout.canvas_height - height)
+
+
+def _source_time(plan: EditPlan, at: float) -> float:
+    """The source second that plays at *at*."""
+    for a, b in plan.ranges:
+        if at < b - a:
+            return a + at
+        at -= b - a
+    return plan.ranges[-1][1]
+
+
+def _cam_crop(plan: EditPlan, source: str, offset: float, region: FacecamRegion,
+              strip: int) -> tuple[int, int, int, int, int] | None:
+    """What to show of the camera in its large moment: x, y, width, height, and the height it gets.
+
+    As large as it goes with the whole face in it. None if there's no face to see,
+    or too little to gain over the *strip* it has already.
+    """
+    start, end = plan.cam
+    times = [_source_time(plan, start + (end - start) * i / 6) - offset for i in range(1, 6)]
+    try:
+        face = face_at(source, (region.x, region.y, region.width, region.height), times)
+    except Exception as exc:  # noqa: BLE001 - the Short can be made without it
+        logger.warning("Looking for the face in the camera failed: %s", exc)
+        return None
+    if face is None:
+        return None
+    middle, wide = face
+    height = min(1920, CAM_SHARPEST * region.height, region.height * 1080 / (CAM_ROOM * wide))
+    height = int(height) // 2 * 2
+    if height < CAM_GAIN * strip:
+        return None
+    w = min(region.width, region.height * 1080 / height)
+    h = min(region.height, w * height / 1080)
+    x = min(max(0.0, middle - w / 2), region.width - w)
+    return (region.x + int(x), region.y + int((region.height - h) * 0.35), int(w), int(h), height)
 
 
 def _gain_db(cmd: list[str], graph: str) -> float:
@@ -124,7 +164,7 @@ def _audio_graph(plan: EditPlan, info: dict, sound_inputs: list[tuple[int, float
 
 
 def _video_graph(plan: EditPlan, info: dict, region: FacecamRegion | None, config: Config,
-                 ass_path: str) -> str:
+                 ass_path: str, source: str = "", offset: float = 0.0) -> str:
     """Joins the ranges' pictures, lays them out and adds effects, ending at [video]."""
     fps = info["fps"]
     count = len(plan.ranges)
@@ -135,12 +175,22 @@ def _video_graph(plan: EditPlan, info: dict, region: FacecamRegion | None, confi
     chains.append("".join(f"[v{i}]" for i in range(count)) + f"concat=n={count}:v=1:a=0[cut]")
 
     layout = compute_canvas_layout(config)
+    cam = None
     if region:
+        whole = region
         region, layout = _fit_facecam(region, layout)
+        if plan.cam:
+            cam = _cam_crop(plan, source, offset, whole, layout.facecam_height)
         placed = _build_vertical_filter(info["width"], info["height"], region, layout)
     else:
         placed = _build_no_facecam_filter(info["width"], info["height"], layout)
-    chains.append(placed.replace("[0:v]", "[cut]"))
+    if cam:
+        x, y, w, h, height = cam
+        chains += ["[cut]split=2[all][near]", placed.replace("[0:v]", "[all]"),
+                   f"[near]crop={w}:{h}:{x}:{y},scale=1080:{height}:flags=lanczos,setsar=1[large]",
+                   f"[with_facecam][large]overlay=0:0:enable='between(t,{plan.cam[0]:.3f},{plan.cam[1]:.3f})'[framed]"]
+    else:
+        chains.append(placed.replace("[0:v]", "[cut]"))
 
     steps = []
     if plan.zooms or plan.shakes:
@@ -149,7 +199,7 @@ def _video_graph(plan: EditPlan, info: dict, region: FacecamRegion | None, confi
         steps.append(f"drawbox=c=white@0.75:t=fill:enable='between(t,{plan.flash - 0.03:.3f},"
                      f"{plan.flash + 0.07:.3f})'")
     steps.append(f"ass=filename='{_quote(ass_path)}':fontsdir='{_quote(FONT_DIR)}'")
-    chains.append("[with_facecam]" + ",".join(steps) + ",format=yuv420p[video]")
+    chains.append(("[framed]" if cam else "[with_facecam]") + ",".join(steps) + ",format=yuv420p[video]")
     return ";".join(chains)
 
 
@@ -202,7 +252,7 @@ def render_plan(plan: EditPlan, source: str, output_path: str, config: Config,
         audio = _audio_graph(plan, info, sound_inputs)
         gain = _gain_db([c if c != "error" else "info" for c in cmd],
                         f"{audio};[mixed]loudnorm=print_format=json[measured]") if info["audio"] else 0.0
-        graph = (f"{_video_graph(plan, info, region, config, ass_path)};{audio};"
+        graph = (f"{_video_graph(plan, info, region, config, ass_path, source, offset)};{audio};"
                  f"[mixed]volume={gain:.2f}dB,alimiter=limit=0.84:level=0:latency=1,"
                  f"apad,atrim=duration={plan.duration:.3f}[audio]")
         cmd += ["-filter_complex", graph, "-map", "[video]", "-map", "[audio]",

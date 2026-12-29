@@ -106,6 +106,7 @@ class ClipJudgement:
     hook_caption: str = ""
     key_words: list[str] = field(default_factory=list)
     teaser: tuple[float, float] | None = None  # a whole line to open on, source seconds
+    landing: tuple[float, float] | None = None  # the line that makes the bit land, source seconds
 
     @property
     def score(self) -> float:

@@ -23,6 +23,12 @@ MIN_LENGTH = 16.0          # jump cuts never shrink a clip below this
 TEASER_MIN_LEAD = 5.0      # a cold open needs at least this much setup
 STRONG_HOOK = 7            # hook score that needs no cold open
 ZOOM = 1.12
+PUNCH_ZOOM = 1.5           # seconds at the end of the punchline that are zoomed in on
+PUNCH_HOLD = 0.4           # ...and how long the zoom stays after the last word
+PUNCH_BEAT = 1.0           # seconds kept of the silence after it
+CAM_LENGTH = 1.6           # how long the camera stays large on a reaction
+CAM_WAIT = 4.0             # a reaction comes within this long after the punchline
+REACTION = 0.5             # as loud as this is a reaction
 CAPTION_WORDS = 3
 HOOK_CAPTION_SECONDS = 2.5
 
@@ -44,6 +50,7 @@ class EditPlan:
     shakes: list[list[float]] = field(default_factory=list)  # [start, end]
     sounds: list[list] = field(default_factory=list)         # [name, time]
     flash: float | None = None
+    cam: list[float] | None = None            # [start, end] of the camera shown large
     hook_caption: str = ""
     captions: list[list[CaptionWord]] = field(default_factory=list)
 
@@ -62,8 +69,11 @@ class EditPlan:
 
 
 def _jump_cuts(clip: Clip, words: list[WordTimestamp], loudness: Loudness,
-               peak: float) -> list[list[float]]:
-    """The clip's source ranges with quiet pauses taken out."""
+               peak: float, landing: float | None = None) -> list[list[float]]:
+    """The clip's source ranges with quiet pauses taken out.
+
+    The punchline ends at *landing*: a beat of the pause after it stays.
+    """
     if not words:
         return [[clip.start, clip.end]]
     pauses = []
@@ -74,6 +84,8 @@ def _jump_cuts(clip: Clip, words: list[WordTimestamp], loudness: Loudness,
     for start, end in ends:
         gap = start - reached
         a, b = reached + KEEP_PAUSE, start - KEEP_PAUSE
+        if landing is not None and abs(reached - landing) < 0.1:
+            a = reached + PUNCH_BEAT
         # Peak silence matters: the held breath before it is the tension, but three
         # seconds of that is plenty
         if reached - 0.5 <= peak and start >= peak - PEAK_HOLD:
@@ -126,10 +138,12 @@ def build_plan(clip: Clip, words: list[WordTimestamp], loudness: Loudness,
     peak = clip.peak if clip.peak is not None else (clip.start + clip.end) / 2.0
     peak = min(max(peak, clip.start), clip.end)
     judgement = clip.judgement
+    landing = judgement.landing if judgement else None
     if style == "off":
         plan = EditPlan(style, [[clip.start, clip.end]])
     else:
-        plan = EditPlan(style, _jump_cuts(clip, inside, loudness, peak))
+        plan = EditPlan(style, _jump_cuts(clip, inside, loudness, peak,
+                                           landing[1] if landing else None))
         if judgement:
             plan.hook_caption = judgement.hook_caption
         teaser = _teaser(clip, inside)
@@ -151,20 +165,32 @@ def build_plan(clip: Clip, words: list[WordTimestamp], loudness: Loudness,
     main = 1 if plan.teaser else 0
     total = plan.duration
     if style != "off":
-        moments = [(peak, 1.0)]
+        # The line that lands counts for more than the loudest moment
+        focus, length = peak - 0.15, 1.8
+        if landing:
+            focus = max(landing[0], landing[1] - PUNCH_ZOOM)
+            length = landing[1] + PUNCH_HOLD - focus
+        moments = [(focus, 1.0)]
         extra = 5 if style == "hype" else 2
         floor = 0.55 if style == "hype" else 0.7
+        middle = landing[1] if landing else peak
         for t, level in loudness.peaks(clip.start + 1.0, clip.end - 0.5, extra + 1, 4.0):
-            if level >= floor and abs(t - peak) >= 4.0 and len(moments) <= extra:
+            if level >= floor and abs(t - middle) >= 4.0 and len(moments) <= extra:
                 moments.append((t, level))
         for t, _ in sorted(moments):
             at = output_time(t, main)
             if at is None:
                 continue
-            is_peak = t == peak
-            start, length = max(0.0, at - 0.15), 1.8 if is_peak else 1.2
+            main_one = t == focus
+            start = at if main_one else max(0.0, at - 0.15)
             if total - start > 0.4:
-                plan.zooms.append([start, min(total, start + length), ZOOM if is_peak else 1.08])
+                plan.zooms.append([start, min(total, start + (length if main_one else 1.2)),
+                                   ZOOM if main_one else 1.08])
+        plan.cam = _reaction(plan, loudness, peak, landing, lambda t: output_time(t, main))
+        if plan.cam:
+            # A zoom would crop the face
+            plan.zooms = [[a, min(b, plan.cam[0]) if a < plan.cam[0] else b, scale] for a, b, scale in plan.zooms
+                          if not plan.cam[0] <= a < plan.cam[1]]
         if style == "hype":
             at = output_time(peak, main)
             if at is not None:
@@ -184,6 +210,21 @@ def build_plan(clip: Clip, words: list[WordTimestamp], loudness: Loudness,
         plan.captions.extend(_group(run, at + b - a))
         at += b - a
     return plan
+
+
+def _reaction(plan: EditPlan, loudness: Loudness, peak: float, landing: tuple[float, float] | None,
+              output_time) -> list[float] | None:
+    """When to show the camera large: on the reaction to the punchline, or else to the peak."""
+    # After it, so that what the reaction is about is seen first
+    after = landing[1] if landing else peak + 0.4
+    loudest = loudness.peaks(after, after + (CAM_WAIT if landing else 1.0), 1, 1.0)
+    if not loudest or loudest[0][1] < REACTION:
+        return None
+    start = output_time(max(after, loudest[0][0] - 0.3) if landing else after)
+    if start is None or start < HOOK_CAPTION_SECONDS + (plan.flash or 0.0):
+        return None
+    end = min(plan.duration, start + CAM_LENGTH)
+    return [start, end] if end - start >= 1.0 else None
 
 
 def _group(run: list[CaptionWord], limit: int | float) -> list[list[CaptionWord]]:

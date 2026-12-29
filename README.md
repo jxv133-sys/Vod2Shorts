@@ -9,7 +9,7 @@ A self-hosted pipeline that finds the best moments in long videos and turns them
 3. **Scoring** — each segment is scored on text (keywords, phrases, punctuation), audio energy and volume spikes, and vocal emotion (librosa)
 4. **Picking** — candidates start and end on whole sentences around a loud or high-scoring moment. With an LLM on, it looks at frames of each candidate and judges it on hook, payoff and whether it makes sense alone. For the chosen clips it then writes six titles from what is said, picks one, and adds a description and hashtags. Headline-style titles are passed over
 5. **Cutting** — FFmpeg cuts each clip from the source with frame-accurate cuts
-6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out (a long silence before the big moment keeps its last three seconds), a cold open when one line works as a teaser, zooms on the peak, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
+6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out (a long silence before the big moment keeps its last three seconds), a cold open when one line works as a teaser, a zoom on the punchline with a beat after it, the camera shown large for the reaction, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
 7. **Reports** — a `_why_chosen.txt` file is written alongside each clip explaining the selection
 
 ### Facecams
@@ -25,7 +25,7 @@ hand under **More** on the Review page, for that clip or the whole VOD.
 | `edit_style` | What it does |
 |--------------|--------------|
 | `off` | 9:16 layout and captions only, no cuts or effects |
-| `clean` (default) | Pause cuts, cold open, zooms on the peak |
+| `clean` (default) | Pause cuts, cold open, zooms on the punchline and loud moments, a large camera for the reaction |
 | `hype` | Everything in `clean`, plus shake and a bass boom on the peak |
 
 A cold open plays one later line first. The LLM picks it, only whole sentences
