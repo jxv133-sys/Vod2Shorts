@@ -3,6 +3,11 @@
 ## Better clips, mass clip, new web page - December 2026
 
 ### Added
+- **The Discord bot is worked with buttons:** `/menu` opens a card with pages for
+  VODs, the channel, uploads, settings and downloads. A VOD's status is a card
+  with a progress bar, its steps, the time left and a Cancel or Try again button.
+  Clips have Keep, Discard, Edit and Upload buttons; ✅ and ❌ reactions still
+  count, but the bot no longer adds them. It needs the **Embed Links** permission.
 - **Up next:** the New batch page lists what the channel clips next. VODs can be
   moved to the top or skipped, and the channel can be paused, also with
   `/channel pause` and `/channel resume`.

@@ -349,12 +349,13 @@ def test_the_order_can_be_changed_and_vods_skipped(five, client):  # noqa: F811
 
 
 def test_pausing_from_the_page_and_the_bot(five, client, monkeypatch):  # noqa: F811
-    from bot.format import channel_text
+    from bot.cards import channel_card, plain
     monkeypatch.setenv("VOD2SHORTS_API_TOKEN", "t")
     five.tick(NOW)
     view = client.post("/api/bot/channel/pause", json={}, headers={"Authorization": "Bearer t"}).get_json()
-    assert "Pausing once VOD a is done" in channel_text(view) and "1. VOD b" in channel_text(view)
-    assert "and 1 more" in channel_text(view)
-    assert "Stopping VOD a" in channel_text(client.post("/api/channel/pause", json={"now": True}).get_json())
+    assert "Pausing when **VOD a** is done" in plain(channel_card(view)) and "VOD b" in plain(channel_card(view))
+    assert "and 1 more" in plain(channel_card(view))
+    assert "Stopping **VOD a**" in channel_card(
+        client.post("/api/channel/pause", json={"now": True}).get_json()).description
     assert client.post("/api/channel/resume", json={}).get_json()["paused"] is False
     assert client.get("/api/overview").get_json()["channel"]["paused"] is False

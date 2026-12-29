@@ -717,8 +717,9 @@ def _vertical_worker() -> None:
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).exception("Vertical render crashed for %s", clip.get("clip_id"))
             clip["vertical_status"] = "failed"
-            _persist(job)
         finally:
+            _mark_for_discord(clip)
+            _persist(job)
             _vertical_queue.task_done()
 
 

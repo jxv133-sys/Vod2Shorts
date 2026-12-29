@@ -96,8 +96,9 @@ class ApiClient:
                                         allow=(413,), timeout=PREVIEW_TIMEOUT, raw=True)
         return None if status == 413 else body
 
-    async def review(self, clip_id: str, review: str) -> dict:
-        return (await self._call("POST", f"/clips/{clip_id}/review", json={"review": review}))[1]
+    async def review(self, clip_id: str, review: str, button: bool = False) -> dict:
+        """*button*: it didn't come from a reaction, so old reactions don't undo it."""
+        return (await self._call("POST", f"/clips/{clip_id}/review", json={"review": review, "button": button}))[1]
 
     async def set_clip_message(self, clip_id: str, message_id: str) -> None:
         await self._call("PUT", f"/clips/{clip_id}/discord-message",
@@ -168,6 +169,12 @@ class ApiClient:
 
     async def resume_channel(self) -> dict:
         return (await self._call("POST", "/channel/resume", json={}))[1]
+
+    async def channel_queue(self) -> dict:
+        return (await self._call("GET", "/channel/queue"))[1]
+
+    async def move_in_channel(self, video_id: str, action: str) -> dict:
+        return (await self._call("POST", f"/channel/queue/{quote(video_id, safe='')}", json={"action": action}))[1]
 
     async def stop_channel(self) -> dict:
         return (await self._call("DELETE", "/channel"))[1]

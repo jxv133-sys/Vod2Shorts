@@ -6,8 +6,8 @@ from __future__ import annotations
 import pytest
 
 from bot.config import BotConfig
-from bot.format import (EditThrottle, cache_text, clip_text, fmt_time, jobs_text,
-                        progress_text, review_footer, settings_text)
+from bot import cards
+from bot.format import EditThrottle, bar, fmt_length, fmt_time
 from bot.reactions import DISCARD, KEEP, review_from_counts
 
 
@@ -26,76 +26,6 @@ def test_fmt_time():
     assert fmt_time(684.9) == "11:24"
 
 
-def test_progress_text_downloading():
-    text = progress_text(_job(progress={"stage": 0, "total": 7, "stage_name": "Downloading",
-                                        "percentage": 40}), now=1083.0)
-    assert "Big Stream" in text
-    assert "Downloading" in text and "40%" in text
-    assert "▓▓▓▓░░░░░░" in text
-    assert "1:23" in text  # elapsed
-
-
-def test_progress_text_later_stage_shows_step():
-    text = progress_text(_job(progress={"stage": 2, "total": 7, "stage_name": "Transcription",
-                                        "percentage": 60}), now=1010.0)
-    assert "Transcription" in text and "60%" in text and "2/7" in text
-
-
-def test_progress_text_queued_shows_position():
-    text = progress_text(_job(status="queued", queue_position=2), now=1005.0)
-    assert "Queued (position 2)" in text
-
-
-def test_progress_text_failed_shows_error():
-    text = progress_text(_job(status="failed", error="Download failed: 403",
-                              finished_at=1100.0), now=5000.0)
-    assert "Download failed: 403" in text
-    assert "1:40" in text  # elapsed stops at finished_at
-
-
-def test_progress_text_done_and_cancelled():
-    done = progress_text(_job(status="done", finished_at=1060.0,
-                              clips=[{"clip_id": "a"}, {"clip_id": "b"}]), now=2000.0)
-    assert "2 clips" in done
-    assert "Cancelled" in progress_text(_job(status="cancelled", finished_at=1001.0), now=2000.0)
-
-
-def test_progress_text_without_title_uses_link():
-    text = progress_text(_job(video_title="", source_url="https://youtu.be/x"), now=1000.0)
-    assert "https://youtu.be/x" in text
-
-
-def test_clip_text_matches_spec_example():
-    clip = {"clip_id": "c2", "rank": 2, "start": 639.0, "end": 684.0, "duration": 45.0,
-            "score": 0.81, "title": "no way he hit that shot from across the map",
-            "reason": "High audio energy — loud or energetic moment"}
-    text = clip_text(clip, 5)
-    assert text.splitlines()[0] == "🎬 Clip 2 of 5 — 10:39 → 11:24 (45s) · score 0.81"
-    assert "**no way he hit that shot from across the map**" in text
-    assert "High audio energy" in text
-
-
-def test_clip_text_without_title_or_reason():
-    clip = {"clip_id": "c1", "rank": 1, "start": 0.0, "end": 30.0, "duration": 30.0,
-            "score": 0.5, "title": "", "reason": ""}
-    assert clip_text(clip, 1) == "🎬 Clip 1 of 1 — 0:00 → 0:30 (30s) · score 0.50"
-
-
-def test_review_footer_states():
-    assert review_footer({"review": "unreviewed"}) == "✅ keep · ❌ discard"
-    assert review_footer({"review": "discarded"}) == \
-        "❌ Discarded (files deleted in 1h — react ✅ to undo)"
-    assert review_footer({"review": "kept", "vertical_status": "queued"}) == \
-        "✅ Kept · making the Short…"
-    assert review_footer({"review": "kept", "vertical_status": "running"}) == \
-        "✅ Kept · making the Short…"
-    assert review_footer({"review": "kept", "vertical_status": "done"}) == \
-        "✅ Kept · Short ready"
-    assert review_footer({"review": "kept", "vertical_status": "failed"}) == \
-        "✅ Kept · making the Short failed"
-    assert review_footer({"review": "kept", "vertical_status": "none"}) == "✅ Kept"
-
-
 def test_throttle():
     t = EditThrottle(min_interval=5.0)
     assert t.ready("a", 100.0) is True
@@ -111,34 +41,6 @@ def test_review_from_counts():
     assert review_from_counts(0, 0) == "unreviewed"
     assert review_from_counts(2, 0) == "kept"
     assert (KEEP, DISCARD) == ("✅", "❌")
-
-
-def test_settings_text():
-    text = settings_text({"settings": {"top_n": 5, "llm_enabled": False},
-                          "descriptions": {"top_n": "Clips per VOD (1–20)"}})
-    assert "top_n" in text and "5" in text and "Clips per VOD" in text
-    assert "llm_enabled" in text and "false" in text
-
-
-def test_cache_text():
-    text = cache_text({"entries": [{"title": "Big Stream", "url": "u", "size_bytes": 3 * 1024 ** 3,
-                                    "downloaded_at": 0.0, "expires_at": 10 * 86400.0}],
-                       "total_bytes": 3 * 1024 ** 3}, now=2 * 86400.0)
-    assert "Big Stream" in text and "3.0 GB" in text and "8 days left" in text
-    assert "Nothing cached" in cache_text({"entries": [], "total_bytes": 0}, now=0.0)
-
-
-def test_jobs_text():
-    text = jobs_text([
-        {"job_id": "run-1234567", "status": "running", "video_title": "A", "source_url": "",
-         "queue_position": 0, "progress": {"stage": 2, "total": 7, "stage_name": "Transcription",
-                                           "percentage": 50}},
-        {"job_id": "q-12345678", "status": "queued", "video_title": "", "source_url": "https://x",
-         "queue_position": 1, "progress": None},
-    ])
-    assert "A" in text and "Transcription" in text
-    assert "#1" in text and "https://x" in text
-    assert "No jobs" in jobs_text([])
 
 
 def test_config_from_env_reports_missing():
@@ -161,20 +63,126 @@ def test_config_from_env():
                             "VOD2SHORTS_API_TOKEN": "k"})
 
 
-def test_settings_text_shows_endpoint():
-    text = settings_text({"settings": {"llm_enabled": True}, "descriptions": {},
-                          "endpoints": {"ollama": "http://192.168.1.50:11434"}})
-    assert "Ollama endpoint: http://192.168.1.50:11434" in text
-    unset = settings_text({"settings": {}, "descriptions": {}, "endpoints": {"ollama": ""}})
-    assert "Ollama endpoint: not set (OLLAMA_HOST in .env)" in unset
+# -- cards ---------------------------------------------------------------------
+
+def _fields(embed):
+    return {f.name: f.value for f in embed.fields}
 
 
-def test_settings_text_shows_idle_hands():
-    assert "pc:6900" in settings_text({"settings": {}, "endpoints": {"idle_hands": "pc:6900"}})
-    assert "IDLE_HANDS_ADDRESS" in settings_text({"settings": {}, "endpoints": {"idle_hands": ""}})
+def test_bar_and_lengths():
+    assert bar(40) == "▰▰▰▰▱▱▱▱▱▱" and bar(250, 4) == "▰▰▰▰"
+    assert (fmt_length(20), fmt_length(4000)) == ("1 min", "1 h 7 min")
 
 
-def test_settings_show_where_transcription_runs():
-    on = settings_text({"settings": {}, "endpoints": {"whisper": "http://gpu:8000"}})
-    assert "Transcription: http://gpu:8000" in on
-    assert "WHISPER_URL" in settings_text({"settings": {}, "endpoints": {"whisper": ""}})
+def test_a_running_vod_shows_where_it_is():
+    embed = cards.job_card(_job(
+        progress={"stage": 2, "total": 7, "stage_name": "Transcription", "percentage": 50}, left=1500, length=7260,
+        source_url="https://youtu.be/x", cover="https://i.ytimg.com/vi/x/mqdefault.jpg", notes=["No model could look"],
+        moments={"checked": 9, "kept": 4, "dropped": 5}, game="Forts", source="channel"))
+    assert embed.title == "Big Stream" and embed.url == "https://youtu.be/x" and embed.thumbnail.url
+    assert "Writing down what's said" in embed.description and "50%" in embed.description
+    assert "✅ Audio  ▶️ Transcribe  ▫️ Score" in embed.description
+    fields = _fields(embed)
+    assert fields["Time left"] == "About 25 min" and fields["Added"] == "<t:1000:R>"
+    assert fields["Moments"] == "4 good, 5 dropped" and "No model" in fields["Good to know"]
+    assert embed.footer.text == "From your channel"
+
+
+@pytest.mark.parametrize("job, says", [
+    (dict(status="queued", queue_position=2), "number 2 in line"),
+    (dict(status="queued", queue_position=1), "Up next"),
+    (dict(progress={"stage": 1, "stage_name": "x", "percentage": 9}, waiting="Waiting for the PC"), "Waiting for the PC"),
+    (dict(progress={"stage": 0, "stage_name": "Download failed, trying again", "percentage": 9}), "trying again"),
+    (dict(progress={"stage": 6, "stage_name": "x", "percentage": 9}, doing=["edit", 1, 5]), "Editing clip 2 of 5"),
+    (dict(progress=None), "Starting"),
+    (dict(cancelling=True), "Cancelling"),
+    (dict(status="done", clips=[{}, {}], finished_at=1060.0), "2 clips ready"),
+    (dict(status="done", clips=[{}]), "1 clip ready"),
+    (dict(status="done"), "no highlights"),
+    (dict(status="failed", error="Download failed: 403"), "Download failed: 403"),
+    (dict(status="cancelled"), "Cancelled"), (dict(status="expired"), "Expired")])
+def test_every_state_of_a_vod(job, says):
+    assert says in cards.job_card(_job(**job)).description
+
+
+def test_a_vod_without_a_title_goes_by_its_link():
+    assert cards.job_card(_job(video_title="", source_url="https://youtu.be/x")).title == "https://youtu.be/x"
+
+
+def test_clip_card():
+    clip = {"clip_id": "c2", "rank": 2, "start": 639.0, "end": 684.0, "duration": 45.0, "score": 0.81,
+            "title": "no way", "description": "He did it", "hashtags": ["#a", "#b"], "reason": "Loud\nmoment"}
+    embed = cards.clip_card(clip, 5, "a note")
+    assert (embed.title, embed.description) == ("no way", "He did it\n\n#a #b\n\na note")
+    fields = _fields(embed)
+    assert fields["Score"].endswith("8.1/10") and fields["Length"] == "45 s" and fields["In the VOD"] == "10:39 – 11:24"
+    assert fields["Why this one"] == "Loud moment" and embed.footer.text == "Clip 2 of 5"
+    assert cards.clip_card({"clip_id": "c", "rank": 1}, 1).title == "Clip 1"
+
+
+def test_clip_card_status():
+    def status(**kw):
+        return cards.clip_status(kw)
+    assert "Keep or discard" in status(review="unreviewed")
+    assert "press Keep to undo" in status(review="discarded")
+    assert status(review="kept", vertical_status="running") == "✅ Kept, making the Short…"
+    assert status(review="kept", vertical_status="done") == "✅ Kept, Short ready"
+    assert status(review="kept", vertical_status="none") == "✅ Kept"
+
+
+def test_the_longest_texts_still_fit_in_a_card():
+    long = "*x_" * 5000
+    clip = {"clip_id": "c", "rank": 1, "title": long, "description": long, "hashtags": [long], "reason": long,
+            "upload": {"status": "failed", "error": long}}
+    jobs = [_job(video_title=long, waiting=long, progress={"stage": 1}) for _ in range(40)]
+    settings = {"settings": {f"k{i}": long for i in range(16)}}
+    videos = [{"id": str(i), "title": long} for i in range(5)]
+    for embed in (cards.clip_card(clip, 1), cards.job_card(_job(status="failed", error=long, notes=[long] * 9)),
+                  cards.jobs_card(jobs), cards.settings_card(settings), cards.answer(long),
+                  cards.uploads_card({"clips": [{"title": long, "upload": {"status": "queued"}}] * 40}),
+                  cards.downloads_card({"entries": [{"title": long}] * 40}),
+                  cards.home_card(jobs, {"url": "https://u", "name": long, "running": long}, None),
+                  cards.channel_card({"url": "https://u", "name": long, "up_next": videos, "left": 50, "note": long})):
+        assert len(embed) <= 6000 and len(embed.title or "") <= 256 and len(embed.description or "") <= 4096
+        assert all(len(f.value) <= 1024 for f in embed.fields)
+        assert len(cards.plain(embed)) <= 2000
+
+
+def test_titles_are_not_taken_for_formatting():
+    assert r"\*\*win\*\*" in cards.jobs_card([_job(video_title="**win**")]).description
+
+
+def test_channel_card():
+    assert "No channel" in cards.channel_card({"url": ""}).description
+    channel = {"url": "https://u", "name": "Jay", "total": 40, "done": 3, "failed": 1, "left": 36, "running": "Forts",
+               "up_next": [{"id": "a", "title": "Lava"}, {"id": "b", "title": "Ice"}], "discord": False}
+    embed = cards.channel_card(channel)
+    assert "3 of 40 VODs, 1 failed" in embed.description and "Clipping **Forts**" in embed.description
+    assert "Lava" in _fields(embed)["Up next"] and "34 more" in _fields(embed)["Up next"]
+    assert "web page" in _fields(embed)["Clips aren't posted here"]
+    assert "Pausing when **Forts** is done" in cards.channel_card({**channel, "paused": True}).description
+    assert "Stopping **Forts**" in cards.channel_card({**channel, "paused": True, "stopping": True}).description
+
+
+def test_settings_card_has_every_setting():
+    from settings_schema import DEFAULT_SETTINGS
+    embed = cards.settings_card({"settings": {**DEFAULT_SETTINGS, "brand_new": 5}, "endpoints": {"ollama": "http://pc"}})
+    text = "\n".join(_fields(embed).values())
+    assert all(f"`{key}`" in text for key in [*DEFAULT_SETTINGS, "brand_new"]) and "http://pc" in text
+    assert "`llm_enabled` **off**" in text and "`time_zone` **not set**" in text
+
+
+def test_downloads_card():
+    embed = cards.downloads_card({"entries": [{"title": "Big Stream", "size_bytes": 3 * 1024 ** 3,
+                                               "expires_at": 10 * 86400.0}], "total_bytes": 3 * 1024 ** 3}, now=2 * 86400.0)
+    assert "Big Stream" in embed.description and "3.0 GB, 8 days left" in embed.description
+    assert "No VODs" in cards.downloads_card({}).description
+
+
+def test_settings_card_shows_the_addresses_or_how_to_set_them():
+    def addresses(**ends):
+        return _fields(cards.settings_card({"settings": {}, "endpoints": ends}))["Addresses"]
+    assert addresses(ollama="http://pc:11434", whisper="http://gpu:8000", idle_hands="pc:6900") == \
+        "Ollama: http://pc:11434\nTranscription: http://gpu:8000\nIdle Hands: pc:6900"
+    unset = addresses(ollama="", whisper="", idle_hands="")
+    assert all(name in unset for name in ("OLLAMA_HOST", "WHISPER_URL", "IDLE_HANDS_ADDRESS"))

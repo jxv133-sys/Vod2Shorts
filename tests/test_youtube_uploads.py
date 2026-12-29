@@ -412,15 +412,16 @@ def test_bot_upload_keeps_an_unreviewed_clip(uploads, client, monkeypatch):  # n
 # -- Discord ---------------------------------------------------------------------------
 
 def test_discord_shows_when_and_how_it_went():
-    from bot.format import review_footer, upload_result, upload_when, uploads_text
+    from bot.cards import clip_status, uploads_card
+    from bot.format import upload_result, upload_when
     soon = time.time() + 7200
     assert f"<t:{int(soon)}:R>" in upload_when({"at": soon})
     assert "paused" in upload_when({"at": 0})
     clip = {"title": "A", "review": "kept", "upload": {"status": "done", "url": "https://youtu.be/x", "note": ""}}
-    assert review_footer(clip) == upload_result(clip) == "📺 On YouTube: https://youtu.be/x"
+    assert clip_status(clip) == upload_result(clip) == "📺 On YouTube: https://youtu.be/x"
     clip["upload"] = {"status": "failed", "error": "invalidTitle"}
-    assert "invalidTitle" in review_footer(clip)
+    assert "invalidTitle" in clip_status(clip)
     clip["upload"] = {"status": "queued", "at": soon}
-    assert "queue" in review_footer(clip)
-    assert "A — goes up" in uploads_text({"connected": True, "clips": [clip]})
-    assert "isn't connected" in uploads_text({"connected": False, "clips": []})
+    assert "queue" in clip_status(clip)
+    assert "**A**\ngoes up" in uploads_card({"connected": True, "clips": [clip]}).description
+    assert "isn't connected" in uploads_card({"connected": False, "clips": []}).description

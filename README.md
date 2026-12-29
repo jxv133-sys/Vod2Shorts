@@ -222,7 +222,7 @@ Job history is saved in `data/vod2shorts.db` (`--data-dir` to move it), so it su
 ## Discord bot
 
 A bot for a private Discord server: paste a YouTube or Twitch VOD link, watch
-the progress, then review the clips with ✅ / ❌. Kept clips stay on the server
+the progress, then keep or discard the clips with buttons. Kept clips stay on the server
 in full quality for download from the web UI; the bot only posts small
 previews (Discord limits upload size).
 
@@ -230,20 +230,21 @@ previews (Discord limits upload size).
 
 1. `/clip link:<url>` posts a status message and starts a thread for the job.
    Paste up to 10 links, separated by spaces, to queue them all.
-   The status message updates live: download %, each pipeline stage, queue
-   position, elapsed time.
+   The status card updates live: a progress bar, each step, the time left,
+   how many moments were good, and what went wrong if something did. It has a
+   **Cancel** button, and **Try again** when a VOD failed.
 2. When the job is done, each clip is posted in the thread in rank order with
    a preview (H.264, at most 480p, sized to fit the server's upload limit),
    its time range, score, title and why it was picked. A clip too long for
-   the limit is posted as text, still with ✅ / ❌. Use `/edit` or `/tags`
-   to fix its text.
-3. React to review:
-   - ✅ **keep**: the clip moves to **Ready** in the web UI, where you
+   the limit is posted without the video. **Edit** (or `/edit`, `/tags`)
+   changes its text and **Upload** queues it for YouTube.
+3. Press a button to review:
+   - **Keep**: the clip moves to **Ready** in the web UI, where you
      download it. Kept clips are never deleted automatically.
-   - ❌ **discard**: the clip's files are deleted an hour later. React ✅
+   - **Discard**: the clip's files are deleted an hour later. Press Keep
      within the hour to undo.
-   - If people disagree, ✅ wins. Your own latest reaction replaces your
-     earlier one (the bot removes the old one if it has Manage Messages).
+   - The last press counts, whoever it's from. Reacting with ✅ or ❌ works
+     too; if people's reactions disagree, ✅ wins.
    - Discarded clips disappear from the web UI.
 
 Clips nobody reviews are deleted `cache_days` (default 10) after the job
@@ -256,8 +257,14 @@ playlists and Twitch clips are refused with a reason.
 
 ### Commands
 
+`/menu` is the one to remember: a card with a page each for VODs, the channel,
+uploads, settings and downloads, all worked with buttons and menus. The
+commands below open the same pages or do one thing directly. Buttons on old
+messages keep working after the bot restarts.
+
 | Command | What it does |
 |---------|--------------|
+| `/menu` | Everything in one place |
 | `/clip link: [clips] [quality] [llm]` | Start a job per link (up to 10); the options override the settings for this run |
 | `/clip cached: [clips] [quality] [llm]` | Start a job from a VOD that's already downloaded (pick it from the list), with no download |
 | `/edit clip:` | Edit a clip's title, description and hashtags in a form |
@@ -288,9 +295,10 @@ Settings: `top_n` (clips per VOD, 1–20), `whisper_model`, `language`
 2. Under **OAuth2 → URL Generator**, tick the scopes `bot` and
    `applications.commands`, and these permissions:
    - Send Messages, Send Messages in Threads, Create Public Threads
-   - Attach Files, Add Reactions, Read Message History
+   - Embed Links (the bot's cards; without it they're plain text)
+   - Attach Files, Read Message History
    - Manage Messages (optional: lets the bot remove your old reaction when
-     you switch between ✅ and ❌)
+     you review with ✅ and ❌ and change your mind)
 
    Open the generated URL and add the bot to your server. The bot leaves any
    other server it's added to and only answers in yours.

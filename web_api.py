@@ -15,9 +15,9 @@ from types import ModuleType
 from flask import Blueprint, jsonify, request, send_file
 
 import ready_export
-from job_report import PAST_JOBS
 from bot_api import _error, _float, _read_reason, add_settings_routes, cached_vods
 from clip_text import text_fields
+from job_report import time_left
 from pipeline.exceptions import PipelineError
 from settings_schema import validate_setting
 from upload_queue import upload_view
@@ -53,17 +53,6 @@ def _fractions(raw) -> dict | None:
             and box["x"] + box["width"] <= 1.001 and box["y"] + box["height"] <= 1.001):
         raise ValueError("The facecam box must lie inside the video")
     return box
-
-
-def _time_left(job, jobs) -> float | None:
-    """Seconds until *job* is done, going by earlier ones that ran the same way."""
-    def asked(j) -> int:
-        return int(_float(j.job_config_options.get("top_n")))
-
-    llm = job.job_config_options.get("llm_enabled")
-    past = [(j.report, asked(j)) for j in jobs if j.status == "done" and j.report.steps
-            and j.job_config_options.get("llm_enabled") == llm][-PAST_JOBS:]
-    return job.report.time_left(asked(job), past, job.step_fraction())
 
 
 def create_web_blueprint(server: ModuleType) -> Blueprint:
@@ -114,7 +103,7 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         what, done, total = job.report.doing
         return {
             "what": what, "done": done, "total": total, "fraction": round(job.step_fraction(), 3),
-            "waiting": job.pc_hold.waiting() if job.pc_hold else "", "left": _time_left(job, jobs),
+            "waiting": job.pc_hold.waiting() if job.pc_hold else "", "left": time_left(job, jobs),
         }
 
     def _small_clip(clip: dict) -> dict:
