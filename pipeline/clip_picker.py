@@ -21,6 +21,7 @@ import numpy as np
 import scipy.io.wavfile
 
 from config import Config
+from job_report import EXTRA, KEPT, OVERLAP, REPEAT, WEAK, JobReport
 from pipeline import clip_eyes
 from pipeline.clip_selector import _dedup_by_transcript
 from pipeline.clip_eyes import Seen
@@ -453,12 +454,13 @@ def _overlaps(a: Clip, b: Clip) -> bool:
 
 
 def _look_at(clips: list[Clip], config: Config, video_path: str, duration: float, game: str,
-             cancelled: Callable[[], bool]) -> dict[int, list[Seen]]:
+             cancelled: Callable[[], bool], report: JobReport) -> dict[int, list[Seen]]:
     """What can be seen in each clip, by ``id(clip)``. Clips it fails for are left out."""
-    model = clip_eyes.seeing_model(config)
+    model = clip_eyes.seeing_model(config, report.note)
     if not model:
         return {}
     logger.info("[Eyes] Looking at %d candidate(s)", len(clips))
+    report.progress("look", 0, len(clips))
 
     def look(clip: Clip) -> tuple[int, list[Seen]]:
         if cancelled():
@@ -471,7 +473,14 @@ def _look_at(clips: list[Clip], config: Config, video_path: str, duration: float
             return id(clip), []
 
     with ThreadPoolExecutor(max_workers=LLM_WORKERS) as pool:
-        return {key: found for key, found in pool.map(look, clips) if found}
+        seen = {}
+        for done, (key, found) in enumerate(pool.map(look, clips), start=1):
+            report.progress("look", done, len(clips))
+            if found:
+                seen[key] = found
+    if len(seen) < len(clips) and not cancelled():
+        report.note(f"{len(clips) - len(seen)} of {len(clips)} moments were judged without seeing the picture.")
+    return seen
 
 
 def _write_texts(clips: list[Clip], words: list[WordTimestamp], config: Config,
@@ -512,13 +521,16 @@ def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript:
                video_duration: float, wav_path: str | None = None,
                progress: Callable[[int, int], None] | None = None,
                cancelled: Callable[[], bool] = lambda: False, video_title: str = "",
-               game: str = "", video_path: str = "") -> list[Clip]:
+               game: str = "", video_path: str = "",
+               report: JobReport | None = None) -> list[Clip]:
     """The clips to make, best first. May return fewer than ``top_n_clips``.
 
     ``progress(done, total)`` is called as the LLM judges candidates;
     ``cancelled()`` returning True stops asking it for more. With ``video_path`` a
-    model that can see describes frames of each candidate for the LLM.
+    model that can see describes frames of each candidate for the LLM. *report* is
+    told about every moment and why it was kept or dropped.
     """
+    report = report or JobReport()
     if not scored_segments:
         return []
     loudness = Loudness.from_wav(wav_path)
@@ -532,13 +544,26 @@ def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript:
         clip.start, clip.end = _pad(start, end, words, word_starts, video_duration)
     logger.info("[Picker] %d candidate moment(s) for %d clip(s)", len(clips), config.top_n_clips)
 
+    moments = {id(c): report.add_moment(c.start, c.end) for c in clips}
+
     seen: dict[int, list[Seen]] = {}
     if config.llm_enabled and sentences and video_path and not cancelled():
         # All of them before the judging: Ollama then changes models once, not per clip
-        seen = _look_at(clips, config, video_path, video_duration, game, cancelled)
+        seen = _look_at(clips, config, video_path, video_duration, game, cancelled, report)
+
+    def is_weak(clip: Clip) -> bool:
+        j = clip.judgement
+        if j is None:
+            return False
+        # Only a judge that knows what's on screen can say that nothing happens
+        if seen.get(id(clip)) and j.payoff < DROP_BELOW:
+            return True
+        lowest = min(j.hook, j.standalone)
+        return lowest < FAIR_BELOW or (lowest < DROP_BELOW and j.payoff < FAIR_PAYOFF)
 
     if config.llm_enabled and sentences:
         done = 0
+        report.progress("judge", 0, len(clips))
 
         def judge(clip: Clip) -> None:
             if cancelled():
@@ -556,6 +581,10 @@ def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript:
                         clip.start, clip.end, clip.peak = moved.start, moved.end, moved.peak
                         verdict = second
                 clip.judgement = verdict
+                moments[id(clip)].update(
+                    start=clip.start, end=clip.end, hook=verdict.hook, standalone=verdict.standalone,
+                    payoff=verdict.payoff, ending=verdict.ending, reason=verdict.reason,
+                    result=WEAK if is_weak(clip) else KEPT)
                 logger.info("[Picker] %.0fs: hook %d, standalone %d, payoff %d, ending %d - %s",
                             clip.start, verdict.hook, verdict.standalone, verdict.payoff,
                             verdict.ending, verdict.reason)
@@ -565,42 +594,44 @@ def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript:
         with ThreadPoolExecutor(max_workers=LLM_WORKERS) as pool:
             for _ in pool.map(judge, clips):
                 done += 1
+                report.progress("judge", done, len(clips))
                 if progress:
                     progress(done, len(clips))
+        missed = sum(c.judgement is None for c in clips)
+        if missed and not cancelled():
+            report.note(f"The LLM didn't answer for {missed} of {len(clips)} moments.")
         for clip in clips:
             if clip.judgement:
                 clip.score = 0.7 * clip.judgement.score + 0.3 * min(1.0, clip.score)
-
-    def is_weak(clip: Clip) -> bool:
-        j = clip.judgement
-        if j is None:
-            return False
-        # Only a judge that knows what's on screen can say that nothing happens
-        if seen.get(id(clip)) and j.payoff < DROP_BELOW:
-            return True
-        lowest = min(j.hook, j.standalone)
-        return lowest < FAIR_BELOW or (lowest < DROP_BELOW and j.payoff < FAIR_PAYOFF)
 
     # Judged clips first: an unjudged one is only a fallback when the LLM failed
     ranked = sorted(clips, key=lambda c: (c.judgement is not None, c.score), reverse=True)
     good = [c for c in ranked if not is_weak(c)] or sorted(
         # By the judge alone: a loud goodbye has a high score from its sound
         ranked, key=lambda c: c.judgement.score if c.judgement else 0.0, reverse=True)[:1]
+    for clip in ranked:
+        moments[id(clip)]["result"] = WEAK
     chosen: list[Clip] = []
     for clip in good:
         if any(_overlaps(clip, other) for other in chosen):
+            moments[id(clip)]["result"] = OVERLAP
             continue
         chosen.append(clip)
     # Dedup sorts by score, so put the judged-first order back afterwards
     unique = {id(c) for c in _dedup_by_transcript(chosen, transcript,
                                                   config.dedup_similarity_threshold)}
+    for clip in chosen:
+        moments[id(clip)]["result"] = EXTRA if id(clip) in unique else REPEAT
     chosen = [c for c in chosen if id(c) in unique][:config.top_n_clips]
+    for clip in chosen:
+        moments[id(clip)]["result"] = KEPT
     for rank, clip in enumerate(chosen, start=1):
         clip.rank = rank
         clip.segment_indices = [i for i, s in enumerate(scored_segments)
                                 if s.segment.end > clip.start and s.segment.start < clip.end
                                 ] or clip.segment_indices
     if config.llm_enabled:
+        report.progress("write", 0, 0)
         _write_texts(chosen, words, config, video_title, cancelled, game, seen)
     if len(chosen) < config.top_n_clips:
         logger.info("[Picker] Only %d of %d clip(s) were good enough", len(chosen), config.top_n_clips)

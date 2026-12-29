@@ -1,11 +1,9 @@
 import { api } from '../api.js';
 import { batchExtras } from '../options.js';
-import { act, clock, field, h, plural, select, size, toast, when } from '../util.js';
+import { act, field, h, plural, select, size, toast } from '../util.js';
+import { batchList } from './jobs.js';
 
 const MAX_LINKS = 25;
-const STAGES = ['Download', 'Audio', 'Transcribe', 'Score', 'Pick', 'Cut', 'Edit', 'Finish'];
-const SHOWN_BATCHES = 10;
-const ACTIVE = ['queued', 'running'];
 
 export async function open(root) {
   const [{ settings, choices }, cached] = await Promise.all([api.settings(), api.cache()]);
@@ -22,13 +20,15 @@ function countLinks(text) {
 function starter(settings, choices, cached) {
   let files = [];
   const links = h('textarea', {
-    rows: 6, spellcheck: false, autocomplete: 'off', oninput: refreshButton,
-    placeholder: 'https://www.youtube.com/watch?v=…\nhttps://www.twitch.tv/videos/…',
+    rows: 1, spellcheck: false, autocomplete: 'off', oninput: refreshButton,
+    'aria-label': 'Links to VODs, one per line',
+    placeholder: 'Paste YouTube or Twitch links, one per line',
   });
+  const EDITING = [['off', 'Captions only'], ['clean', 'Clean'], ['hype', 'Hype']];
   const options = {
     top_n: h('input', { type: 'number', min: 1, max: 20, value: settings.top_n }),
     download_quality: select(choices.download_quality.map(q => [q, `${q}p`]), settings.download_quality),
-    edit_style: select([['off', 'Captions only'], ['clean', 'Clean'], ['hype', 'Hype']], settings.edit_style),
+    edit_style: select(EDITING, settings.edit_style),
     llm_enabled: select([['true', 'On'], ['false', 'Off']], String(settings.llm_enabled)),
   };
   const picks = cached.slice().reverse().map(vod => {
@@ -42,6 +42,7 @@ function starter(settings, choices, cached) {
   });
   const fileList = h('ul', { class: 'files' });
   const problems = h('ul', { class: 'problems', role: 'alert' });
+  const summary = h('p', { class: 'dim starter-summary' });
   const start = h('button', { type: 'button', class: 'primary', onclick: act(run) });
 
   function addFiles(added) {
@@ -64,6 +65,14 @@ function starter(settings, choices, cached) {
   function refreshButton() {
     const linked = countLinks(links.value) + chosen().length;
     const total = linked + files.length;
+    // Grows with what's pasted
+    links.rows = Math.min(8, Math.max(1, links.value.split('\n').length));
+    const picked = chosen().length;
+    summary.textContent = [`${plural(Number(options.top_n.value) || 0, 'clip')} per VOD`,
+      `${options.download_quality.value}p`,
+      `${EDITING.find(([key]) => key === options.edit_style.value)?.[1]} editing`,
+      `LLM ${options.llm_enabled.value === 'true' ? 'on' : 'off'}`,
+      picked && `${plural(picked, 'downloaded VOD')} chosen`].filter(Boolean).join(', ');
     start.textContent = total ? `Clip ${plural(total, 'VOD')}` : 'Clip VODs';
     start.disabled = !total || linked > MAX_LINKS;
     start.title = linked > MAX_LINKS ? `The most in one batch is ${MAX_LINKS}` : '';
@@ -114,23 +123,25 @@ function starter(settings, choices, cached) {
 
   const limit = h('p', { class: 'hint warn', hidden: true }, `The most in one batch is ${MAX_LINKS}.`);
   const drop = h('label', { class: 'drop', htmlFor: 'files' }, 'Add video files, or drop them here');
-  const box = h('section', { class: 'starter', 'aria-label': 'Start a batch' },
-    h('div', { class: 'starter-main' },
-      h('h1', {}, 'Paste your VODs'),
-      field('Links, one per line', links), limit,
-      picks.length > 0 && h('details', { class: 'fold' },
-        h('summary', {}, `Use a downloaded VOD (${picks.length})`),
-        h('div', { class: 'picks' }, picks.map(p => p.row))),
-      fileInput, drop, fileList),
-    h('div', { class: 'starter-side' },
+  const panel = h('div', { class: 'options', id: 'options', hidden: true },
+    h('div', { class: 'option-fields' },
       field('Clips per VOD', options.top_n),
       field('Video quality', options.download_quality),
       field('Editing', options.edit_style),
-      field('LLM judging', options.llm_enabled,
-        settings.llm_enabled || options.llm_enabled.value === 'true'
-          ? '' : 'Picks better clips and writes the titles. Needs Ollama.'),
-      start, h('a', { class: 'dim', href: '#settings' }, 'Change the defaults')),
-    problems);
+      field('LLM judging', options.llm_enabled)),
+    h('div', { class: 'option-sources' },
+      picks.length > 0 && h('div', {}, h('h2', {}, 'Already downloaded'),
+        h('div', { class: 'picks' }, picks.map(p => p.row))),
+      h('div', {}, h('h2', {}, 'From this device'), fileInput, drop)),
+    h('a', { class: 'dim', href: '#settings' }, 'Change the defaults'));
+  const toggle = h('button', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'options',
+    onclick: () => {
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+    } }, 'Options');
+  for (const el of Object.values(options)) el.addEventListener('input', refreshButton);
+  const box = h('section', { class: 'starter', 'aria-label': 'Start a batch' },
+    h('div', { class: 'starter-bar' }, links, toggle, start), summary, limit, panel, fileList, problems);
   box.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
   box.addEventListener('dragleave', () => drop.classList.remove('over'));
   box.addEventListener('drop', e => {
@@ -141,186 +152,4 @@ function starter(settings, choices, cached) {
   });
   refreshButton();
   return box;
-}
-
-// -- running and finished batches ------------------------------------------------
-
-function batchList(root) {
-  const rows = new Map(); // job id → row, so an open log survives updates
-  let showAll = false;
-  let last = null;
-
-  function update(overview) {
-    last = overview;
-    const groups = new Map();
-    for (const job of overview.jobs) {
-      const key = job.batch_id || job.job_id;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(job);
-    }
-    const all = [...groups.values()].reverse();
-    const shown = showAll ? all : all.filter((jobs, i) =>
-      i < SHOWN_BATCHES || jobs.some(j => ACTIVE.includes(j.status)));
-    const live = new Set(shown.flat().map(j => j.job_id));
-    for (const [id, row] of rows) {
-      if (!live.has(id)) { row.close(); rows.delete(id); }
-    }
-    const blocks = shown.map(jobs => {
-      const active = jobs.filter(j => ACTIVE.includes(j.status) && !j.cancelling);
-      const from = { discord: 'From Discord', upload: 'Uploaded' }[jobs[0].source] || 'Started';
-      return { key: jobs[0].batch_id || jobs[0].job_id,
-        head: [`${jobs.length > 1 ? `${jobs.length} VODs, s` : 'S'}tarted ${when(jobs[0].created_at)}`,
-          from === 'Started' ? '' : from],
-        cancel: jobs.length > 1 && active.length > 1 && jobs[0].batch_id,
-        jobs };
-    });
-    sync(root, blocks);
-  }
-
-  // Reuse the elements already on the page: replacing them would drop focus
-  function sync(parent, blocks) {
-    const old = new Map([...parent.querySelectorAll('.batch')].map(el => [el.dataset.key, el]));
-    const next = blocks.map(block => {
-      const el = old.get(block.key) || h('article', { class: 'batch' },
-        h('header', {}, h('h2'), h('span', { class: 'dim' }),
-          h('button', { type: 'button', class: 'quiet', onclick: act(async () => {
-            const { cancelled } = await api.cancelBatch(block.key);
-            toast(`Cancelling ${plural(cancelled, 'VOD')}`);
-          }) }, 'Cancel batch')),
-        h('div', { class: 'jobs' }));
-      el.dataset.key = block.key;
-      const [title, from, button] = el.firstChild.children;
-      title.textContent = block.head[0];
-      from.textContent = block.head[1];
-      button.hidden = !block.cancel;
-      place(el.lastChild, block.jobs.map(job => {
-        if (!rows.has(job.job_id)) rows.set(job.job_id, jobRow());
-        rows.get(job.job_id).update(job);
-        return rows.get(job.job_id).el;
-      }));
-      return el;
-    });
-    const more = last.jobs.length && blocks.length < new Set(last.jobs.map(j => j.batch_id || j.job_id)).size;
-    if (!next.length) {
-      next.push(h('p', { class: 'empty' }, 'No batches yet. Paste a few links above and start one.'));
-    } else if (more) {
-      next.push(parent.querySelector('.older') || h('button', { type: 'button', class: 'older',
-        onclick: () => { showAll = true; update(last); } }, 'Show older batches'));
-    }
-    place(parent, next);
-  }
-
-  return { update, close: () => rows.forEach(row => row.close()) };
-}
-
-/** Make `children` the exact contents of `parent`, moving as little as possible. */
-function place(parent, children) {
-  children.forEach((child, i) => {
-    if (parent.children[i] !== child) parent.insertBefore(child, parent.children[i] || null);
-  });
-  while (parent.children.length > children.length) parent.lastChild.remove();
-}
-
-function statusText(job) {
-  if (job.cancelling) return 'Cancelling…';
-  switch (job.status) {
-    case 'queued': return job.queue_position > 1 ? `Waiting, number ${job.queue_position} in line` : 'Up next';
-    case 'running': return job.progress ? `${job.progress.stage_name} ${job.progress.percentage}%` : 'Starting…';
-    case 'done': return job.clips ? plural(job.clips, 'clip') : 'No clips found';
-    case 'cancelled': return 'Cancelled';
-    case 'expired': return 'Clips expired';
-    default: return 'Failed';
-  }
-}
-
-function jobRow() {
-  let job = null;
-  let source = null;
-  const name = h('span', { class: 'job-name' });
-  const status = h('span', { class: 'job-status' });
-  const bar = h('div', { class: 'progress', role: 'progressbar', 'aria-label': 'Progress' }, h('span'));
-  const actions = h('div', { class: 'job-actions' });
-  const error = h('p', { class: 'job-error' });
-  const stages = h('ol', { class: 'stages' }, STAGES.map(s => h('li', {}, s)));
-  const log = h('pre', { class: 'log', tabIndex: 0, 'aria-label': 'Log' });
-  const link = h('a', { class: 'dim', target: '_blank', rel: 'noreferrer' });
-  const details = h('details', { class: 'job-details', ontoggle: () => (details.open ? openLog() : stopLog()) },
-    h('summary', {}, name, status), stages, link, log);
-  const el = h('div', { class: 'job' }, details, actions, bar, error);
-  let actionKey = '';
-
-  function addLine(text) {
-    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
-    log.append(`${text}\n`);
-    if (atEnd) log.scrollTop = log.scrollHeight;
-  }
-
-  async function openLog() {
-    stopLog();
-    log.textContent = '';
-    if (ACTIVE.includes(job.status)) {
-      source = new EventSource(`/api/jobs/${job.job_id}/log-stream`);
-      source.onopen = () => { log.textContent = ''; }; // the server replays the log
-      source.onmessage = event => {
-        const data = JSON.parse(event.data);
-        if (data.type === 'log') addLine(data.line);
-        else if (data.type === 'done') stopLog();
-      };
-      return;
-    }
-    try {
-      const { log_lines } = await api.job(job.job_id);
-      log.textContent = log_lines.filter(l => l !== '__DONE__').join('\n')
-        || 'The log is only kept until the server restarts.';
-    } catch (err) {
-      log.textContent = err.message;
-    }
-  }
-
-  function stopLog() {
-    source?.close();
-    source = null;
-  }
-
-  const button = (label, work, cls = 'quiet') => h('button', { type: 'button', class: cls, onclick: act(work) }, label);
-
-  function buttons() {
-    const active = ACTIVE.includes(job.status);
-    const again = async () => { await api.runAgain(job.job_id); toast('Started again'); };
-    if (active) return job.cancelling ? [] : [button('Cancel', () => api.cancelJob(job.job_id))];
-    const out = [];
-    if (job.to_review) out.push(h('a', { class: 'button', href: `#review?job=${job.job_id}` }, `Review ${job.to_review}`));
-    if (['failed', 'cancelled'].includes(job.status)) out.push(button('Retry', again, ''));
-    else out.push(button('Run again', again));
-    if (!job.clips) out.push(button('Remove', () => api.removeJob(job.job_id)));
-    return out;
-  }
-
-  function update(next) {
-    const before = job?.status;
-    job = next;
-    name.textContent = job.name;
-    status.textContent = statusText(job);
-    el.dataset.status = job.status;
-    const running = job.status === 'running';
-    bar.hidden = !running;
-    const pct = job.progress?.percentage || 0;
-    bar.setAttribute('aria-valuenow', pct);
-    bar.firstChild.style.width = `${pct}%`;
-    [...stages.children].forEach((li, i) => {
-      const at = job.status === 'done' ? STAGES.length : job.progress ? job.progress.stage : -1;
-      li.className = i < at ? 'done' : i === at && running ? 'now' : '';
-    });
-    error.textContent = job.status === 'failed' ? job.error : '';
-    error.hidden = !error.textContent;
-    link.hidden = !/^https?:\/\//.test(job.source_url || '');
-    if (!link.hidden) { link.href = job.source_url; link.textContent = job.source_url; }
-    const took = job.finished_at && job.status === 'done' ? `Took ${clock(job.finished_at - job.created_at)}` : '';
-    status.title = took;
-    const key = [job.status, job.cancelling, job.to_review, job.clips].join();
-    if (key !== actionKey) { actionKey = key; actions.replaceChildren(...buttons()); }
-    if (details.open && before === 'queued' && running && !source) openLog();
-  }
-
-  return { el, update, close: stopLog };
 }

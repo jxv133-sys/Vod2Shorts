@@ -100,7 +100,7 @@ def _pick(monkeypatch, video_path, payoff=2, look=None):
     monkeypatch.setattr(clip_picker, "generate_json", judge)
     monkeypatch.setattr(clip_picker, "write_text",
                         lambda *a: shown.append(a[-1]) or clip_picker_text())
-    monkeypatch.setattr(clip_eyes, "seeing_model", lambda config: "qwen")
+    monkeypatch.setattr(clip_eyes, "seeing_model", lambda config, *a: "qwen")
     monkeypatch.setattr(clip_eyes, "look", look or (
         lambda config, model, path, start, end, peak, duration, game:
         [Seen(start - 3, "a hallway"), Seen(peak, "a man with a knife appears")]))

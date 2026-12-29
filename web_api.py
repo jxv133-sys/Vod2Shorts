@@ -15,6 +15,7 @@ from types import ModuleType
 from flask import Blueprint, jsonify, request, send_file
 
 import ready_export
+from job_report import PAST_JOBS
 from bot_api import _error, _float, _read_reason, add_settings_routes, cached_vods
 from clip_text import text_fields
 from pipeline.exceptions import PipelineError
@@ -52,6 +53,17 @@ def _fractions(raw) -> dict | None:
             and box["x"] + box["width"] <= 1.001 and box["y"] + box["height"] <= 1.001):
         raise ValueError("The facecam box must lie inside the video")
     return box
+
+
+def _time_left(job, jobs) -> float | None:
+    """Seconds until *job* is done, going by earlier ones that ran the same way."""
+    def asked(j) -> int:
+        return int(_float(j.job_config_options.get("top_n")))
+
+    llm = job.job_config_options.get("llm_enabled")
+    past = [(j.report, asked(j)) for j in jobs if j.status == "done" and j.report.steps
+            and j.job_config_options.get("llm_enabled") == llm][-PAST_JOBS:]
+    return job.report.time_left(asked(job), past, job.step_fraction())
 
 
 def create_web_blueprint(server: ModuleType) -> Blueprint:
@@ -98,7 +110,24 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
             "thumbnail_url": f"{base}/thumbnail?v={version}",
         }
 
-    def _job_view(job, position: int = 0) -> dict:
+    def _running_view(job, jobs) -> dict:
+        what, done, total = job.report.doing
+        return {
+            "what": what, "done": done, "total": total, "fraction": round(job.step_fraction(), 3),
+            "waiting": job.pc_hold.waiting() if job.pc_hold else "", "left": _time_left(job, jobs),
+        }
+
+    def _small_clip(clip: dict) -> dict:
+        start, end = _float(clip.get("start")), _float(clip.get("end"))
+        return {
+            "clip_id": clip.get("clip_id", ""), "title": clip.get("title") or "",
+            "score": _float(clip.get("score")), "review": clip.get("review", "unreviewed"),
+            "duration": _float(clip.get("short_duration")) or round(end - start, 2),
+            "thumbnail_url": f"/api/clips/{clip.get('clip_id', '')}/thumbnail"
+                             f"?v={int(_float(clip.get('short_made_at')))}",
+        }
+
+    def _job_view(job, position: int = 0, jobs=()) -> dict:
         reviews = [c.get("review", "unreviewed") for c in job.result_clips]
         return {
             "job_id": job.job_id, "batch_id": job.batch_id, "source": job.source,
@@ -107,6 +136,12 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
             "created_at": job.created_at, "finished_at": job.finished_at,
             "progress": job.current_progress(), "queue_position": position,
             "cancelling": job.cancel_event.is_set() and job.status in active,
+            "game": job.game, "length": job.report.length,
+            "cover_url": f"/api/jobs/{job.job_id}/cover" if job.report.length else "",
+            "elapsed": job.report.elapsed(), "steps": job.report.seconds(),
+            "moments": job.report.counts(), "notes": list(job.report.notes),
+            "running": _running_view(job, jobs) if job.status == JobStatus.RUNNING else None,
+            "best": [_small_clip(c) for c in job.result_clips],
             "clips": len(reviews), "to_review": reviews.count("unreviewed"),
             "options": {k: v for k, v in job.job_config_options.items()
                         if k in ("top_n", "download_quality", "llm_enabled", "edit_style")},
@@ -126,7 +161,7 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         places = {j.job_id: i for i, j in enumerate(queued, start=1)}
         clips = [c for j in jobs for c in j.result_clips]
         return jsonify({
-            "jobs": [_job_view(j, places.get(j.job_id, 0)) for j in jobs],
+            "jobs": [_job_view(j, places.get(j.job_id, 0), jobs) for j in jobs],
             "to_review": sum(c.get("review", "unreviewed") == "unreviewed" for c in clips),
             "ready": sum(c.get("review") == "kept" and not c.get("uploaded_at")
                          and not c.get("upload_status") in ("queued", "uploading") for c in clips),
@@ -221,6 +256,29 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         if old.source != "discord" and not old.result_clips:
             server.forget_job(job_id)
         return jsonify(_job_view(job)), 201
+
+    @bp.get("/jobs/<job_id>/moments")
+    def job_moments(job_id):
+        """Every moment that was checked, with its ratings and what became of it."""
+        job = server._get_job(job_id)
+        if job is None:
+            return _error("Job not found", 404)
+        return jsonify({"moments": sorted(job.report.moments, key=lambda m: m["start"])})
+
+    @bp.get("/jobs/<job_id>/log")
+    def job_log(job_id):
+        job = server._get_job(job_id)
+        if job is None:
+            return _error("Job not found", 404)
+        lines = [line for line in job.log_lines if line != "__DONE__"]
+        return jsonify({"lines": lines or server.saved_log(job_id)})
+
+    @bp.get("/jobs/<job_id>/cover")
+    def job_cover(job_id):
+        path = server._job_file("covers", job_id, ".jpg")
+        if server._get_job(job_id) is None or not path.is_file():
+            return _error("No picture", 404)
+        return send_file(os.path.abspath(path), mimetype="image/jpeg", max_age=86400)
 
     @bp.delete("/jobs/<job_id>")
     def remove_job(job_id):

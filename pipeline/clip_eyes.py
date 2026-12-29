@@ -12,6 +12,7 @@ import io
 import logging
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -62,8 +63,11 @@ def can_see(config: Config, model: str) -> bool:
     return _TEST_WORD in str(answer.get("word")).upper()
 
 
-def seeing_model(config: Config) -> str:
-    """The model to look with: the LLM itself if it can see, else ``vision_model``, else ""."""
+def seeing_model(config: Config, note: Callable[[str], None] = lambda text: None) -> str:
+    """The model to look with: the LLM itself if it can see, else ``vision_model``, else "".
+
+    Then ``note`` is told so, in words for the user.
+    """
     tried = []
     for model in (config.llm_model, config.vision_model):
         if not model or model in tried:
@@ -75,6 +79,8 @@ def seeing_model(config: Config) -> str:
     logger.warning("[Eyes] Judging clips by sound only: %s can't look at pictures.%s",
                    " and ".join(tried), f" On the Ollama server run: ollama pull {config.vision_model}"
                    if config.vision_model else "")
+    note("No model could look at the picture, so clips were judged by what's heard only."
+         + (f" On the Ollama PC, run: ollama pull {config.vision_model}" if config.vision_model else ""))
     return ""
 
 

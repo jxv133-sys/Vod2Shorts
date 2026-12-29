@@ -182,10 +182,13 @@ Then open **http://localhost:6800** in your browser.
 
 It has four pages:
 
-- **New batch:** paste any number of links (one per line), add video files, or
-  pick VODs that are already downloaded, then start them all at once. They run
+- **New batch:** paste any number of links (one per line) and start them all at
+  once. **Options** has the settings for this batch, VODs that are already
+  downloaded, and video files. They run
   one at a time by default (`--max-concurrent-jobs N` to change). A link that
   fails doesn't stop the others, and has a Retry button.
+  Each VOD's card shows what it's doing and roughly how long it still takes, and
+  afterwards its clips, why the other moments were dropped, and the time per step.
 - **Review:** watch each Short, fix its title, description and hashtags, and
   keep or discard it. Keys: `K` keep, `D` discard, arrows to move, Space to
   play. A discarded clip's files are deleted after an hour; Undo works until

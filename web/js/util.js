@@ -23,6 +23,13 @@ export function clock(seconds) {
   return hours ? `${hours}:${two(Math.floor(t / 60) % 60)}:${rest}` : `${Math.floor(t / 60)}:${rest}`;
 }
 
+/** A length of time in words, for how long something took. */
+export function took(seconds) {
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
 export function when(unix) {
   const date = new Date(unix * 1000);
   const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
