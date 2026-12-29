@@ -4,13 +4,15 @@ import { act, field, h, select, toast } from '../util.js';
 
 const LABELS = {
   top_n: 'Clips per VOD', whisper_model: 'Transcription model', language: 'Spoken language',
-  llm_enabled: 'LLM judging', llm_model: 'LLM model', download_quality: 'Video quality',
+  llm_enabled: 'LLM judging', llm_model: 'LLM model',
+  vision_model: 'Model that looks at frames', download_quality: 'Video quality',
   edit_style: 'Editing', idle_hands: 'Share the PC with Idle Hands',
   whisper_on_pc: 'Transcribe on the PC', cache_days: 'Days to keep VODs and unreviewed Discord clips',
   uploads_per_day: 'Uploads per day', upload_hours: 'Upload hours', time_zone: 'Time zone',
   upload_privacy: 'Who can see uploads', uploads_paused: 'Pause uploads',
 };
 const HINTS = {
+  vision_model: 'Only used when the LLM model can’t see pictures itself. Empty turns it off.',
   whisper_model: 'Bigger is slower and more accurate.',
   language: '“auto”, or a 2-letter code like en.',
   edit_style: 'Clean adds cuts, a cold open and zooms. Hype also adds shake and a boom.',
@@ -41,7 +43,7 @@ export async function open(root) {
     } else if (LIMITS[key]) {
       input = h('input', { type: 'number', min: LIMITS[key][0], max: LIMITS[key][1], value });
     } else {
-      input = h('input', { type: 'text', value, spellcheck: false, list: key === 'llm_model' ? 'models' : null });
+      input = h('input', { type: 'text', value, spellcheck: false, list: ['llm_model', 'vision_model'].includes(key) ? 'models' : null });
     }
     let good = input.value;
     input.addEventListener('change', async () => {

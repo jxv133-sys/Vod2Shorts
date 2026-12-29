@@ -9,6 +9,18 @@
   `upload_privacy`, `uploads_paused`). `/uploads` shows the queue.
 - **The game's hashtag on every clip:** the LLM works the game out from the VOD's
   title. Correct it per VOD in Review or with `/game`.
+- **The LLM sees the clips:** still frames of each candidate are described by a
+  model that can look at pictures, and the judge and the title writer read that
+  next to the transcript. Jumpscares nobody mentions count, and clips where
+  nothing happens are dropped. The LLM looks itself if it can, otherwise the
+  new `vision_model` setting does (`gemma4:12b`).
+- **More clips from quiet streams:** Whisper hands over 30 seconds of speech at a
+  time, which can be minutes of video, and only one moment was looked for in
+  each. Transcripts are now split into lines of a few seconds. Silent pauses no
+  longer count against a clip, since editing cuts them out, and a clip with a
+  real payoff but a so-so opening is kept for you to judge. When nothing is good,
+  the LLM's favourite is kept instead of the loudest.
+- **Faster scoring:** reasoning models no longer think before every score.
 - **New clip picking:** clips start and end on whole sentences around a real
   peak. With the LLM on, it judges whole clips on hook, payoff and whether
   they make sense alone, then writes the text.

@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "language": "auto",
     "llm_enabled": False,
     "llm_model": "llama3.2:1b",
+    "vision_model": "gemma4:12b",
     "download_quality": 720,
     "edit_style": "clean",
     "idle_hands": False,
@@ -41,6 +42,7 @@ SETTING_CHOICES: dict[str, list[str] | None] = {
     "language": None,
     "llm_enabled": ["true", "false"],
     "llm_model": None,
+    "vision_model": None,
     "download_quality": [str(q) for q in DOWNLOAD_QUALITIES],
     "edit_style": EDIT_STYLES,
     "idle_hands": ["true", "false"],
@@ -59,6 +61,7 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     "language": "Spoken language: auto, or a 2-letter code like en",
     "llm_enabled": "Score clips with the Ollama server at OLLAMA_HOST",
     "llm_model": "Ollama model name (must be pulled on that server)",
+    "vision_model": "Ollama model that looks at frames when llm_model can't see (off = none)",
     "download_quality": "Max download resolution",
     "edit_style": "Editing: off (captions only), clean (cuts, cold opens, zooms) or hype (adds shake and boom)",
     "idle_hands": "Take turns for the PC's GPU with Idle Hands at IDLE_HANDS_ADDRESS",
@@ -154,8 +157,10 @@ def validate_setting(key: str, raw: Any) -> Any:
         if value != "auto" and not re.fullmatch(r"[a-z]{2}", value):
             raise ValueError("language must be auto or a 2-letter code like en")
         return value
-    # llm_model
     value = str(raw).strip()
+    if key == "vision_model":
+        return "" if value.lower() in _FALSE | {"none"} else value
+    # llm_model
     if not value:
         raise ValueError("llm_model can't be empty")
     return value

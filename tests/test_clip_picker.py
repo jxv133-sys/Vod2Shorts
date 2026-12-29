@@ -61,7 +61,7 @@ def _answer(**kw):
 def writer(monkeypatch):
     """The LLM's answer to the title step; tests may change it."""
     answer = {"titles": ["a title"], "best_title": 1, "description": "It happens.",
-              "hashtags": ["#one", "two"], "hook_caption": "He lost it all"}
+              "hashtags": ["#one", "two"], "hook_captions": ["He lost it all"]}
     monkeypatch.setattr(clip_writer, "generate_json", lambda *a: answer)
     return answer
 
@@ -168,7 +168,7 @@ def test_nonsense_line_numbers_and_captions_are_ignored(monkeypatch, writer):
     transcript = _stream()
     monkeypatch.setattr(clip_picker, "generate_json", lambda *a: _answer(
         hook=5, better_first_line=900, better_last_line=-4, key_words="oops"))
-    writer.update(hook_caption="one two three four five six seven eight nine", hashtags=None)
+    writer.update(hook_captions=["one two three four five six seven eight nine"], hashtags=None)
     clips = pick_clips(_config(llm_enabled=True), _scored(transcript, {24: 0.9}), transcript, 600, None)
     assert clips[0].judgement.hook_caption == ""
     assert clips[0].judgement.key_words == [] and clips[0].judgement.hashtags == []
@@ -246,7 +246,7 @@ def test_titles_know_the_video_and_the_titles_before_them(tmp_path, monkeypatch)
     transcript = _stream()
     seen = []
 
-    def fake(config, said, why, video_title, used, game):
+    def fake(config, said, why, video_title, used, game, shown):
         seen.append((video_title, list(used)))
         if len(seen) in (2, 4, 5):
             raise LLMScoringError("down")
@@ -317,3 +317,49 @@ def test_speech_without_punctuation_splits_at_its_longest_pause():
     sentences = split_sentences(words)
     assert sentences[0].text.split()[-1] == "w8"
     assert " ".join(s.text for s in sentences).split() == [w.word for w in words]
+
+
+# hook, standalone, payoff, ending of every candidate of a real 44-minute stream, of which
+# only the goodbye (the loudest of them) was kept
+REAL = [(2, 2, 3, 4), (2, 2, 3, 4), (2, 2, 3, 2), (2, 3, 2, 4), (2, 1, 1, 2), (3, 4, 6, 5), (2, 2, 3, 2),
+        (3, 2, 4, 4), (2, 2, 3, 4), (2, 1, 3, 4), (2, 3, 4, 5), (2, 2, 2, 3), (2, 2, 3, 2), (2, 1, 2, 2),
+        (4, 3, 6, 2), (4, 3, 5, 2), (4, 3, 6, 4), (3, 2, 4, 2), (3, 4, 6, 8), (2, 2, 3, 4), (2, 2, 3, 2),
+        (2, 2, 3, 4), (2, 2, 2, 3)]
+
+
+def _pick_real(monkeypatch, verdicts):
+    from pipeline.models import ClipJudgement
+    transcript = _transcript([(i * 60, f"moment{i} number {i} is this one here.")
+                              for i in range(len(verdicts))])
+    monkeypatch.setattr(clip_picker, "_dedup_by_transcript", lambda clips, *a: clips)
+    monkeypatch.setattr(clip_picker, "judge_cut", lambda clip, *a: (
+        ClipJudgement(*verdicts[int(clip.peak // 60)]), None))
+    scored = _scored(transcript, {i: 1.248 if i == 3 else 0.4 for i in range(len(verdicts))})
+    return [int(c.peak // 60) for c in pick_clips(_config(top_n=10, llm_enabled=True), scored, transcript,
+                                                  60 * len(verdicts), None)]
+
+
+def test_clips_with_a_payoff_survive_a_strict_judge(monkeypatch):
+    assert _pick_real(monkeypatch, REAL) == [18, 5, 16, 14, 15]
+
+
+def test_when_nothing_is_good_the_judge_chooses_not_the_loudness(monkeypatch):
+    assert _pick_real(monkeypatch, [(2, 2, 2, 2), (2, 2, 3, 6), (2, 2, 2, 2), (2, 3, 2, 2)]) == [1]
+
+
+def test_silence_that_editing_cuts_out_does_not_make_a_cut_too_long(monkeypatch):
+    sentences = [clip_picker.Sentence(0, 10, "It starts here."), clip_picker.Sentence(70, 85, "And it ends here.")]
+    prompts = []
+
+    def judge(config, prompt, schema):
+        prompts.append(prompt)
+        return _answer(better_first_line=1, better_last_line=2)
+    monkeypatch.setattr(clip_picker, "generate_json", judge)
+    near = clip_picker.Clip(20, 85.5, 0.9, 1, [], peak=80)     # close enough to see both lines
+    quiet, loud = _loud(80), clip_picker.Loudness(np.ones(2000))
+    assert clip_picker.judge_cut(near, sentences, quiet, _config())[1] == (0, 85)
+    assert clip_picker.judge_cut(near, sentences, loud, _config())[1] is None
+    off = _config()
+    off.edit_style = "off"
+    assert clip_picker.judge_cut(near, sentences, quiet, off)[1] is None
+    assert "ignore gaps" in prompts[0] and "ignore gaps" not in prompts[-1]

@@ -33,8 +33,11 @@ def _parse_object(text: str) -> dict:
     return data
 
 
-def generate_json(config: Config, prompt: str, schema: dict, temperature: float = 0.3) -> dict:
+def generate_json(config: Config, prompt: str, schema: dict, temperature: float = 0.3,
+                  model: str = "", images: list[str] | None = None) -> dict:
     """Ask the model for an object matching *schema*.
+
+    *model* replaces the configured LLM; *images* are base64 pictures to look at.
 
     ``think`` is off because reasoning models otherwise spend minutes per clip.
     Servers that reject ``think`` or a schema get one plain retry.
@@ -42,9 +45,11 @@ def generate_json(config: Config, prompt: str, schema: dict, temperature: float 
     Raises:
         LLMScoringError: the server can't be reached or the answer isn't JSON.
     """
-    payload = {"model": config.llm_model, "prompt": prompt, "stream": False,
+    payload = {"model": model or config.llm_model, "prompt": prompt, "stream": False,
                "format": schema, "think": False,
                "options": {"temperature": temperature, "num_ctx": 8192}}
+    if images:
+        payload["images"] = images
     try:
         response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=TIMEOUT_SECONDS)
         if response.status_code == 400:

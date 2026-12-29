@@ -7,9 +7,9 @@ A self-hosted pipeline that finds the best moments in long videos and turns them
 1. **Audio extraction** — FFmpeg extracts a mono 16kHz WAV from the input video
 2. **Transcription** — faster-whisper (CTranslate2) transcribes speech with timestamps
 3. **Scoring** — each segment is scored on text (keywords, phrases, punctuation), audio energy and volume spikes, and vocal emotion (librosa)
-4. **Picking** — candidates start and end on whole sentences around a loud or high-scoring moment. With an LLM on, it judges each candidate on hook, payoff and whether it makes sense alone. For the chosen clips it then writes six titles from what is said, picks one, and adds a description and hashtags. Headline-style titles are passed over
+4. **Picking** — candidates start and end on whole sentences around a loud or high-scoring moment. With an LLM on, it looks at frames of each candidate and judges it on hook, payoff and whether it makes sense alone. For the chosen clips it then writes six titles from what is said, picks one, and adds a description and hashtags. Headline-style titles are passed over
 5. **Cutting** — FFmpeg cuts each clip from the source with frame-accurate cuts
-6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out, a cold open when one line works as a teaser, zooms on the peak, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
+6. **Editing** — each clip becomes a 1080×1920 Short in one encode: dead air cut out (a long silence before the big moment keeps its last three seconds), a cold open when one line works as a teaser, zooms on the peak, facecam layout, and word-by-word captions with key words coloured (`edit_style`, see below)
 7. **Reports** — a `_why_chosen.txt` file is written alongside each clip explaining the selection
 
 ### Facecams
@@ -269,7 +269,7 @@ playlists and Twitch clips are refused with a reason.
 | `/cache` | Cached VODs, total size, days left |
 
 Settings: `top_n` (clips per VOD, 1–20), `whisper_model`, `language`
-(`auto` or a 2-letter code), `llm_enabled`, `llm_model`,
+(`auto` or a 2-letter code), `llm_enabled`, `llm_model`, `vision_model`,
 `download_quality` (360/480/720/1080), `edit_style` (`off`, `clean`, `hype`),
 `cache_days` (1–60), and those for [YouTube uploads](#youtube-uploads). They are stored on the server and shared with the web UI.
 
@@ -427,6 +427,11 @@ elsewhere; this project doesn't install or run Ollama.
   job with `/clip ... llm:true`).
 - **CLI / web server:** `export OLLAMA_HOST=...` before starting, or pass
   `--llm-endpoint http://YOUR_OLLAMA_SERVER:11434/api/generate` to `main.py`.
+- **Seeing the clips:** frames of each candidate are described in words for the
+  judge and the title writer. `llm_model` does this itself if it can look at
+  pictures, which is tried at the start of each job. If it can't, `vision_model`
+  does (`ollama pull gemma4:12b`). With neither, clips are judged by sound and
+  speech only. Set `vision_model` to `off` to not use a second model.
 - Pull the model on the Ollama server first (`ollama pull llama3.2:1b`). A job
   with scoring on is refused with a clear message if the model isn't there.
 - The Ollama server must listen on the network (`OLLAMA_HOST=0.0.0.0` in its

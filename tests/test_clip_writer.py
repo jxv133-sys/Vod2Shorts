@@ -11,7 +11,7 @@ SAID = "Why is there a second door?\nThat's the backup door.\nThis is insane."
 
 def _write(monkeypatch, used=None, **answer):
     answer = {"titles": ["that's the backup door"], "best_title": 1, "description": "", "hashtags": [],
-              "hook_caption": "", **answer}
+              "hook_captions": [], **answer}
     prompts = []
 
     def fake(config, prompt, schema, temperature):
@@ -60,8 +60,34 @@ def test_titles_are_tidied(monkeypatch):
 def test_description_loses_sales_talk(monkeypatch):
     text, prompt = _write(monkeypatch, used=["an older one"], hashtags=["forts", "#gaming"],
                           description="They forgot the reactor in Forts. Watch until the end! An epic fail.",
-                          hook_caption="An epic door")
+                          hook_captions=["An epic door"])
     assert text.description == "They forgot the reactor in Forts."
     assert text.hashtags == ["#forts", "#gaming"]
     assert text.hook_caption == ""
     assert "an older one" in prompt and "Forts VOD" in prompt and "backup door" in prompt
+
+
+def test_hook_caption_says_something_new(monkeypatch):
+    def caption(*options):
+        return _write(monkeypatch, hook_captions=list(options))[0].hook_caption
+    assert caption("Wait, what?", "the reactor is outside") == "the reactor is outside"
+    assert caption("why is there a second door") == ""      # being said right then
+    assert caption("That's the backup door") == ""          # also the title
+    assert caption("count the players") == ""               # the prompt's own example
+    assert caption() == "" and _write(monkeypatch, hook_captions=None)[0].hook_caption == ""
+
+
+def test_the_writer_is_told_what_can_be_seen(monkeypatch):
+    prompts = []
+    monkeypatch.setattr(clip_writer, "generate_json", lambda c, p, s, t: prompts.append(p) or {})
+    config = Config(work_dir="/tmp", output_dir="/tmp")
+    write_text(config, SAID, shown=["12s: a man with a knife stands in the kitchen"])
+    write_text(config, SAID)
+    assert "12s: a man with a knife" in prompts[0] and "What can be seen" not in prompts[1]
+
+
+def test_hashtags_only_name_the_game_being_played():
+    tags = ["#mariokart", "#driving", "#Phasmophobia"]
+    assert clip_writer._right_game(tags, "", "") == ["#driving"]
+    assert clip_writer._right_game(tags, "spooky night", "Phasmophobia") == ["#driving", "#Phasmophobia"]
+    assert clip_writer._right_game(tags, "Mario Kart with chat", "") == ["#mariokart", "#driving"]

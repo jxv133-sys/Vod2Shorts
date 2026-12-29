@@ -773,7 +773,8 @@ def _call_llm(config: Config, prompt: str, usable: str = r"\S") -> str:
     if saved is not None:
         logger.info("[Scorer] Reusing the LLM's answer from an earlier run")
         return saved
-    payload = {"model": config.llm_model, "prompt": prompt, "stream": False}
+    # Reasoning models otherwise think for most of a minute per moment
+    payload = {"model": config.llm_model, "prompt": prompt, "stream": False, "think": False}
 
     # Large models with several requests queued can take minutes
     try:
@@ -784,6 +785,16 @@ def _call_llm(config: Config, prompt: str, usable: str = r"\S") -> str:
         ) from exc
     except requests.Timeout:
         logger.warning("[Scorer] LLM call timed out after 180s, retrying (attempt 2/2)…")
+        try:
+            response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=180)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            raise LLMScoringError(
+                f"LLM endpoint unreachable at {config.llm_endpoint!r}: {exc}"
+            ) from exc
+
+    if response.status_code == 400:
+        # Some servers and models don't know "think"
+        payload.pop("think")
         try:
             response = gpu_turn.post(config.llm_endpoint, json=payload, timeout=180)
         except (requests.ConnectionError, requests.Timeout) as exc:

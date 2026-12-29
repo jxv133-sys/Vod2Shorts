@@ -17,6 +17,7 @@ MIN_PAUSE = 0.6            # pauses longer than this are shortened
 KEEP_PAUSE = 0.15          # ...to this much on each side
 QUIET = 0.35               # louder than this isn't dead air (laughs, gameplay)
 PEAK_HOLD = 1.0            # keep the beat right before the peak
+SUSPENSE = 3.0             # seconds kept of a long silence that leads up to the peak
 MAX_JUMP_CUTS = 12
 MIN_LENGTH = 12.0          # jump cuts never shrink a clip below this
 TEASER_MIN_LEAD = 5.0      # a cold open needs at least this much setup
@@ -63,19 +64,31 @@ class EditPlan:
 def _jump_cuts(clip: Clip, words: list[WordTimestamp], loudness: Loudness,
                peak: float) -> list[list[float]]:
     """The clip's source ranges with quiet pauses taken out."""
+    if not words:
+        return [[clip.start, clip.end]]
     pauses = []
     # Overlapping word times happen; track how far speech has reached
-    reached = words[0].end if words else 0.0
-    for word in words[1:]:
-        gap = word.start - reached
-        # Peak silence matters: the held breath before it is the tension
-        near_peak = reached - 0.5 <= peak and word.start >= peak - PEAK_HOLD
-        if gap > MIN_PAUSE and not near_peak:
-            a, b = reached + KEEP_PAUSE, word.start - KEEP_PAUSE
+    reached = words[0].end
+    # The clip's end closes the last silence: a scare often has no word after it
+    ends = [(word.start, word.end) for word in words[1:]] + [(clip.end, clip.end)]
+    for start, end in ends:
+        gap = start - reached
+        a, b = reached + KEEP_PAUSE, start - KEEP_PAUSE
+        # Peak silence matters: the held breath before it is the tension, but three
+        # seconds of that is plenty
+        if reached - 0.5 <= peak and start >= peak - PEAK_HOLD:
+            b = min(start, peak) - SUSPENSE
+            # Not worth a visible jump for less than a second, and never too short a clip
+            a = max(a, b - (clip.end - clip.start - MIN_LENGTH))
+            if b - a < 1.0:
+                b = a
+        elif start == clip.end:
+            b = a      # after the peak: the reaction, which the cut already ends on time
+        if gap > MIN_PAUSE and b > a:
             loudest = loudness.peaks(a, b, 1, 1.0)
             if not loudest or loudest[0][1] < QUIET:
                 pauses.append((a, b))
-        reached = max(reached, word.end)
+        reached = max(reached, end)
     pauses = sorted(sorted(pauses, key=lambda p: p[0] - p[1])[:MAX_JUMP_CUTS])
     ranges, cursor, length = [], clip.start, clip.end - clip.start
     for a, b in pauses:
