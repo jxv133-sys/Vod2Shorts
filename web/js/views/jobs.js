@@ -7,7 +7,7 @@ const SHOWN_BATCHES = 10;
 const ACTIVE = ['queued', 'running'];
 const WHY = {
   weak: 'Too weak',
-  overlap: 'Overlaps a better clip',
+  overlap: 'Same bit as a better clip',
   repeat: 'Says the same as a better clip',
   extra: 'Good, but there were enough better ones',
 };
@@ -197,7 +197,7 @@ function jobCard() {
       const at = panel.firstChild?.scrollTop || 0;
       panel.replaceChildren(h('ul', { class: 'dropped', tabIndex: 0 }, list.map(m => h('li', {},
         moment(job, m.start),
-        h('span', { class: 'ratings' }, h('strong', {}, WHY[m.result]), m.hook === null ? '' : h('span', { class: 'dim' },
+        h('span', { class: 'ratings' }, h('strong', {}, WHY[m.result]), m.better != null && [' at ', moment(job, m.better)], m.hook === null ? '' : h('span', { class: 'dim' },
           `. Opening ${m.hook}, makes sense alone ${m.standalone}, payoff ${m.payoff}, ending ${m.ending} (out of 10)`)),
         m.reason && h('p', {}, m.reason)))));
       panel.firstChild.scrollTop = at;
