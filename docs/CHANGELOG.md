@@ -21,6 +21,10 @@
   real payoff but a so-so opening is kept for you to judge. When nothing is good,
   the LLM's favourite is kept instead of the loudest.
 - **Faster scoring:** reasoning models no longer think before every score.
+- **Clips that don't end abruptly:** clips are at least 20 seconds (was 15), stay
+  through the reaction and follow-ups, end at a real pause and leave a beat
+  after the last word. The LLM reads 45 seconds past a cut before choosing its
+  end (was 20).
 - **New clip picking:** clips start and end on whole sentences around a real
   peak. With the LLM on, it judges whole clips on hook, payoff and whether
   they make sense alone, then writes the text.

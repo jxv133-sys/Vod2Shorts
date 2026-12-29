@@ -68,7 +68,7 @@ def test_no_model_can_see(monkeypatch, caplog):
 def test_frame_times_cover_the_cut_and_the_peak():
     times = clip_eyes.frame_times(100, 130, 120, 600)
     assert times == sorted(times) and len(times) <= clip_eyes.MAX_FRAMES
-    assert times[0] == 92 and times[-1] == 138 and {119, 120.5, 122} <= set(times)
+    assert times[0] == 92 and times[-1] == 145 and {119, 120.5, 122} <= set(times)
     assert all(b - a >= clip_eyes.MIN_GAP for a, b in zip(times, times[1:]))
     short = clip_eyes.frame_times(0, 15, 14.5, 15)      # nothing before or after the video
     assert short[0] == 0 and short[-1] <= 14.9

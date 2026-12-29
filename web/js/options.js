@@ -12,7 +12,7 @@ export const EXTRAS = [
   { name: 'platform', label: 'Clip length rule', type: 'select',
     options: [['', 'Use the lengths below'], ['shorts', 'YouTube Shorts (10–60 s)'],
       ['tiktok', 'TikTok (7–60 s)'], ['reels', 'Instagram Reels (5–90 s)']] },
-  { name: 'min_clip_duration', label: 'Shortest clip (seconds)', ...NUMBER, min: 5, max: 120, step: 1, placeholder: '15' },
+  { name: 'min_clip_duration', label: 'Shortest clip (seconds)', ...NUMBER, min: 5, max: 120, step: 1, placeholder: '20' },
   { name: 'max_clip_duration', label: 'Longest clip (seconds)', ...NUMBER, min: 10, max: 300, step: 1, placeholder: '45' },
   { name: 'text_weight', label: 'Speech weight', type: 'range', min: 0, max: 1, step: 0.05, value: 0.5,
     hint: 'How much what is said counts. Only used without the LLM.' },

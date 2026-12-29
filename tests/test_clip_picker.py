@@ -307,7 +307,7 @@ def test_the_llms_cut_may_leave_the_loud_moment_and_a_fair_score_out(monkeypatch
     scored = [ScoredSegment(Segment(86, 96, "x"), 0.5, 0.5, 0.0, 0.9)]
     [clip] = pick_clips(_config(top_n=1, llm_enabled=True), scored, transcript, 200, None)
     assert len(calls) == 2
-    assert clip.end > 104 and clip.start >= 87.8        # grown back by a line to be long enough
+    assert clip.end > 104 and clip.start >= 84        # grown back by two lines to be long enough
     assert clip.start <= clip.peak <= clip.end
 
 
@@ -363,3 +363,27 @@ def test_silence_that_editing_cuts_out_does_not_make_a_cut_too_long(monkeypatch)
     off.edit_style = "off"
     assert clip_picker.judge_cut(near, sentences, quiet, off)[1] is None
     assert "ignore gaps" in prompts[0] and "ignore gaps" not in prompts[-1]
+
+
+def test_a_clip_does_not_stop_while_people_are_still_talking(monkeypatch):
+    # A joke at 40 s, four quick replies, then a long pause and another subject
+    lines = [(t, f"line {t} is said right here.") for t in (28, 32, 36, 40, 42, 44.5, 47, 49.5)] + [(60, "New subject.")]
+    transcript = _transcript(lines)
+    sentences = split_sentences(transcript_words(transcript))
+    end_of_talk = next(s.end for s in sentences if s.start == 49.5)
+    _, end = clip_picker.cut_around(40.5, sentences, _loud(40), _config(), 100)
+    assert end == end_of_talk
+
+    # The LLM stops right on the joke: the replies come with it before more setup does
+    monkeypatch.setattr(clip_picker, "generate_json",
+                        lambda *a: _answer(better_first_line=2, better_last_line=4))
+    clip = clip_picker.Clip(28, 60.7, 0.9, 1, [], peak=40.5)
+    assert clip_picker.judge_cut(clip, sentences, _loud(40), _config(min_clip_duration=15.0))[1] == (32, end_of_talk)
+
+
+def test_the_last_word_gets_a_beat_and_the_llm_can_read_on():
+    transcript = _transcript([(10, "one two three."), (30, "four five six."), (74, "far away.")])
+    words = transcript_words(transcript)
+    end = clip_picker._pad(10, words[2].end, words, [w.start for w in words], 100)[1]
+    assert end == pytest.approx(words[2].end + 1.5)
+    assert clip_picker.SEE_AFTER >= clip_picker.MAX_REACTION * 2

@@ -46,10 +46,10 @@ def test_quiet_pauses_are_cut_and_the_one_before_the_peak_keeps_its_suspense():
 
 def test_a_silent_run_up_never_makes_the_clip_too_short():
     words = _words((10, "here we go."), (24.5, "aah!"))
-    clip = Clip(10, 26, 0.9, 1, [], peak=24)
+    clip = Clip(10, 30, 0.9, 1, [], peak=24)
     plan = build_plan(clip, words, _loud((24, 25, 1.0)), "clean")
-    assert plan.ranges[-1] == pytest.approx([21, 26])     # three seconds before the scare
-    assert plan.duration == pytest.approx(12)
+    assert plan.ranges[-1] == pytest.approx([21, 30])     # three seconds before the scare
+    assert plan.duration == pytest.approx(16)
     # Something is happening in it: leave it alone
     busy = build_plan(clip, words, _loud((18, 19, 0.7), (24, 25, 1.0)), "clean")
     assert len(busy.ranges) == 1
@@ -57,9 +57,9 @@ def test_a_silent_run_up_never_makes_the_clip_too_short():
 
 def test_a_scare_without_a_word_after_it_loses_its_long_walk_too():
     words = _words((10, "that is a warning"))
-    clip = Clip(10, 30, 0.9, 1, [], peak=24)
+    clip = Clip(10, 36, 0.9, 1, [], peak=24)
     plan = build_plan(clip, words, _loud((24, 26, 1.0)), "clean")
-    assert plan.ranges == [pytest.approx([10, 13]), pytest.approx([21, 30])]
+    assert plan.ranges == [pytest.approx([10, 11.3]), pytest.approx([21, 36])]
     # The scare first, then silence: nothing leads up to anything
     after = Clip(10, 30, 0.9, 1, [], peak=11)
     assert len(build_plan(after, words, _loud((11, 12, 1.0)), "clean").ranges) == 1
