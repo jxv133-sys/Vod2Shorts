@@ -768,3 +768,20 @@ class TestModelMemoryCache:
             transcribe(config, str(wav))
 
         assert mock_whisper.load_model.call_count == 2
+
+
+def test_long_segments_are_split_at_pauses_and_sentences():
+    from pipeline.models import Segment, WordTimestamp
+    from pipeline.transcriber import split_long_segments
+
+    # What batched Whisper returns: 30 s of speech in one segment, with a long silence in it
+    words = [WordTimestamp(f" w{i}" + ("." if i % 12 == 11 else ""), t, t + 0.4)
+             for i, t in enumerate([*(k * 0.5 for k in range(30)), *(80 + k * 0.5 for k in range(30))])]
+    pieces = split_long_segments([Segment(0, 95, "".join(w.word for w in words), words)])
+    assert [w for p in pieces for w in p.words] == words
+    assert all(p.end - p.start <= 12.5 for p in pieces)
+    assert not any(p.start < 40 < p.end for p in pieces)       # never across the silence
+    assert pieces[0].text.startswith("w0 w1 ") and pieces[0].text.endswith("w11.")
+    assert split_long_segments(pieces) == pieces               # saved transcripts are split again
+    wordless = Segment(0, 60, "no word times", [])
+    assert split_long_segments([wordless]) == [wordless]

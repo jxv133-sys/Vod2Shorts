@@ -1237,3 +1237,17 @@ def test_property_17_profile_prompt_differentiation(
                 f"Profile A: content_type={content_type_a}, energy_level={energy_level_a} → {rubric_type_a}\n"
                 f"Profile B: content_type={content_type_b}, energy_level={energy_level_b} → {rubric_type_b}"
             )
+
+
+def test_scoring_never_thinks_and_copes_with_servers_that_dont_know_it():
+    from pipeline.scorer import _call_llm
+    refused, fine = MagicMock(status_code=400), MagicMock(status_code=200)
+    fine.json.return_value = {"response": "SCORE: 5"}
+    sent = []
+
+    def post(url, json, timeout):
+        sent.append(dict(json))
+        return refused if len(sent) == 1 else fine
+    with patch("pipeline.scorer.gpu_turn.post", side_effect=post):
+        assert _call_llm(make_config(llm_enabled=True), "hi") == "SCORE: 5"
+    assert sent[0]["think"] is False and "think" not in sent[1]

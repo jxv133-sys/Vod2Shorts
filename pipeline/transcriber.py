@@ -43,6 +43,9 @@ def _clear_model_cache() -> None:
     _MODEL_CACHE.clear()
 
 
+SPLIT_PAUSE = 1.0          # split_long_segments: always at a pause this long
+SPLIT_SENTENCE = 5.0       # ...at the end of a sentence after this many seconds
+SPLIT_LONGEST = 12.0       # ...and here whatever is being said
 _VAD_GAP_THRESHOLD = 0.5  # seconds — gaps larger than this count as a silent section
 
 
@@ -126,6 +129,33 @@ def _log_vad_removed(segments: list[Segment], audio_duration: float) -> None:
         )
 
 
+def split_long_segments(segments: list[Segment]) -> list[Segment]:
+    """Segments of a few seconds each, cut at pauses and sentence ends.
+
+    Batched Whisper returns one segment per 30 seconds of *speech*. In a quiet stream that
+    is minutes of video, and the scorer and the picker see one moment per segment.
+    """
+    pieces: list[Segment] = []
+    for segment in segments:
+        if not segment.words:
+            pieces.append(segment)
+            continue
+        joiner = "" if any(w.word.startswith(" ") for w in segment.words) else " "
+        current: list[WordTimestamp] = []
+        before = len(pieces)
+        for word, following in zip(segment.words, [*segment.words[1:], None]):
+            current.append(word)
+            length = word.end - current[0].start
+            if (following is None or following.start - word.end >= SPLIT_PAUSE or length >= SPLIT_LONGEST
+                    or (length >= SPLIT_SENTENCE and word.word.rstrip().endswith((".", "!", "?", "…")))):
+                pieces.append(Segment(current[0].start, max(w.end for w in current),
+                                      joiner.join(w.word for w in current).strip(), current))
+                current = []
+        if len(pieces) == before + 1:
+            pieces[before] = segment       # nothing to split
+    return pieces
+
+
 def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcript:
     """Transcribe *wav_path* with the local Whisper model or ``whisper_url``.
 
@@ -173,6 +203,7 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
                 with open(cached_file, encoding="utf-8") as fh:
                     data = json.load(fh)
                 transcript = Transcript.from_dict(data)
+                transcript.segments = split_long_segments(transcript.segments)
                 logger.info("[Transcriber] Loaded transcript from cache (skipping Whisper)")
                 # Still write to work_dir so downstream stages can find it
                 transcript_path = os.path.join(config.work_dir, "transcript.json")
@@ -192,6 +223,7 @@ def transcribe(config: Config, wav_path: str, progress_callback=None) -> Transcr
     else:
         segments = _transcribe_openai_whisper(config, wav_path, progress_callback)
 
+    segments = split_long_segments(segments)
     transcript = Transcript(segments=segments)
 
     # Log VAD-removed time ranges (only when faster-whisper VAD filter is active)
