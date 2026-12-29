@@ -758,6 +758,15 @@ def build_client(config: BotConfig) -> VodBot:
             return channel_text(await api().channel())
         await _deferred(interaction, text)
 
+    @channel_group.command(name="again", description="Clip all of the channel's videos again (downloads are kept)")
+    @app_commands.describe(delete_old="Delete their old clips first, except ones you kept or uploaded")
+    async def channel_again(interaction: discord.Interaction, delete_old: bool) -> None:
+        async def text():
+            result = await api().channel_again(delete_old)
+            gone = f" Deleted {result['deleted']} old clip(s)." if delete_old else ""
+            return f"🔁 Clipping everything again.{gone}\n{channel_text(result)}"
+        await _deferred(interaction, text)
+
     @channel_group.command(name="stop", description="Stop clipping the channel")
     async def channel_stop(interaction: discord.Interaction) -> None:
         async def text():

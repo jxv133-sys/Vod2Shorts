@@ -160,6 +160,9 @@ class ApiClient:
             "url": url, "months": months, "discord_channel_id": discord_channel_id},
             timeout=CHANNEL_TIMEOUT))[1]
 
+    async def channel_again(self, delete_old: bool) -> dict:
+        return (await self._call("POST", "/channel/again", json={"delete_old": delete_old}))[1]
+
     async def stop_channel(self) -> dict:
         return (await self._call("DELETE", "/channel"))[1]
 

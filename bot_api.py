@@ -134,6 +134,16 @@ def add_settings_routes(bp: Blueprint, server: ModuleType) -> None:
         except (ValueError, PipelineError) as exc:
             return _error(str(exc), 400)
 
+    @bp.post("/channel/again")
+    def channel_again():
+        if server.channel is None:
+            return _error("The server has no data directory", 503)
+        body = request.get_json(silent=True)
+        try:
+            return jsonify(server.channel.again(isinstance(body, dict) and body.get("delete_old") is True))
+        except ValueError as exc:
+            return _error(str(exc), 400)
+
     @bp.delete("/channel")
     def stop_channel():
         return jsonify(server.channel.stop() if server.channel else {"url": ""})

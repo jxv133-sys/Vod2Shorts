@@ -48,6 +48,7 @@ export const api = {
   saveSettings: changes => call('PATCH', '/settings', changes),
   channel: () => call('GET', '/channel'),
   setChannel: (url, months) => call('PUT', '/channel', { url, months }),
+  channelAgain: deleteOld => call('POST', '/channel/again', { delete_old: deleteOld }),
   stopChannel: () => call('DELETE', '/channel'),
   cache: async () => (await call('GET', '/cache')).entries,
   models: () => call('GET', '/ollama/models'),

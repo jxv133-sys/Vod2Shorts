@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { EXTRAS, clearExtras, loadExtras, saveExtra } from '../options.js';
-import { act, channelProgress, field, h, select, toast } from '../util.js';
+import { act, channelProgress, field, h, plural, select, toast } from '../util.js';
 
 const LABELS = {
   top_n: 'Clips per VOD', whisper_model: 'Transcription model', language: 'Spoken language',
@@ -102,12 +102,24 @@ function channelBox(state) {
     update(await api.stopChannel());
     toast('Stopped. A VOD that’s being clipped now still finishes.');
   }) }, 'Stop');
+  const deleteOld = h('input', { type: 'checkbox' });
+  const again = h('details', { class: 'fold' }, h('summary', {}, 'Clip everything again'),
+    h('p', { class: 'dim' }, 'Starts over with every VOD of the channel. Downloaded VODs are kept and used again.'),
+    h('label', { class: 'check' }, deleteOld, 'Also delete the old clips, except ones I kept or uploaded'),
+    h('button', { type: 'button', onclick: act(async () => {
+      if (deleteOld.checked && !confirm('Delete the old clips that weren’t kept or uploaded? This can’t be undone.')) return;
+      const { deleted, ...now } = await api.channelAgain(deleteOld.checked);
+      update(now);
+      toast(deleteOld.checked ? `Starting over. ${plural(deleted, 'old clip')} deleted.` : 'Starting over');
+      deleteOld.checked = false;
+      again.open = false;
+    }) }, 'Clip everything again'));
   const save = h('button', { type: 'submit', class: 'primary' });
   let shown;
   function update(now) {
     if (!now || JSON.stringify(now) === shown) return;
     shown = JSON.stringify(now);
-    stop.hidden = !now.url;
+    stop.hidden = again.hidden = !now.url;
     save.textContent = now.url ? 'Save' : 'Clip this channel';
     status.replaceChildren(...now.url ? [
       h('p', {}, 'Clipping ', h('a', { href: now.url, target: '_blank', rel: 'noreferrer' }, now.name), `. ${channelProgress(now)}`),
@@ -134,7 +146,7 @@ function channelBox(state) {
     status,
     h('form', {}, h('div', { class: 'fields' }, field('YouTube channel', link),
       field('Months of past videos', months, '0 clips new uploads only.')),
-    h('div', { class: 'channel-buttons' }, save, stop))) };
+    h('div', { class: 'channel-buttons' }, save, stop)), again) };
 }
 
 /** Signing in to YouTube: shows Google's code and waits for it to be entered. */
