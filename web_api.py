@@ -162,6 +162,7 @@ def create_web_blueprint(server: ModuleType) -> Blueprint:
         clips = [c for j in jobs for c in j.result_clips]
         return jsonify({
             "jobs": [_job_view(j, places.get(j.job_id, 0), jobs) for j in jobs],
+            "channel": server.channel.view() if server.channel else {"url": ""},
             "to_review": sum(c.get("review", "unreviewed") == "unreviewed" for c in clips),
             "ready": sum(c.get("review") == "kept" and not c.get("uploaded_at")
                          and not c.get("upload_status") in ("queued", "uploading") for c in clips),

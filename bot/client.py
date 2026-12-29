@@ -18,7 +18,7 @@ from discord import app_commands
 
 from bot.api import ApiClient, ApiError
 from bot.config import BotConfig
-from bot.format import (ACTIVE, NO_PREVIEW, EditThrottle, cache_text, clip_label, clip_text,
+from bot.format import (ACTIVE, NO_PREVIEW, EditThrottle, cache_text, channel_text, clip_label, clip_text,
                         fmt_size, jobs_text, preview_note, progress_text, review_footer,
                         settings_text, upload_result, upload_when, uploads_text, with_footer)
 from bot.reactions import DISCARD, KEEP, review_from_counts
@@ -190,6 +190,12 @@ class VodBot(discord.Client):
         if jobs:
             logger.info("Resumed following %d job(s)", len(jobs))
 
+    async def follow_channel(self) -> None:
+        """Follow jobs that the server started from the channel it clips by itself."""
+        for job in await self.api.following():
+            if job.get("source") == "channel" and job.get("discord_channel_id"):
+                self.start_following(job["job_id"])
+
     async def _reconcile_loop(self) -> None:
         while True:
             try:
@@ -226,6 +232,12 @@ class VodBot(discord.Client):
                 logger.warning("Couldn't check for clip edits: %s", exc.message)
             except Exception:  # noqa: BLE001 — keep the loop alive
                 logger.exception("Updating clip messages failed")
+            try:
+                await self.follow_channel()
+            except ApiError as exc:
+                logger.warning("Couldn't check for new VODs of the channel: %s", exc.message)
+            except Exception:  # noqa: BLE001 — keep the loop alive
+                logger.exception("Following the channel's VODs failed")
 
     async def sync_messages(self) -> None:
         """Rewrite the message of every clip that was edited or reviewed elsewhere."""
@@ -299,8 +311,14 @@ class VodBot(discord.Client):
         else:
             # Created but never got a status message (bot stopped in between)
             sent = await clips_channel.send(progress_text(job, time.time()))
-            await self.api.set_job_discord(job["job_id"], str(chan_id), str(sent.id))
+            if job.get("source") == "channel":
+                try:
+                    thread = await sent.create_thread(name="VOD", auto_archive_duration=1440)
+                except (discord.HTTPException, ValueError, AttributeError):
+                    logger.info("Couldn't create a thread in %s; posting clips in the channel", chan_id)
+            await self.api.set_job_discord(job["job_id"], str(thread.id if thread else chan_id), str(sent.id))
             status = clips_channel.get_partial_message(sent.id)
+            clips_channel = thread or clips_channel
         return Targets(status, clips_channel, thread)
 
     async def _follow(self, job_id: str, targets: Optional[Targets]) -> None:
@@ -721,6 +739,32 @@ def build_client(config: BotConfig) -> VodBot:
             return f"✅ `{key}` is now **{shown}**"
         await _deferred(interaction, text)
 
+    channel_group = app_commands.Group(name="channel", description="Clip every video of a YouTube channel")
+
+    @channel_group.command(name="set", description="Clip a channel's new uploads and past videos, posted here")
+    @app_commands.describe(link="The channel's YouTube link or @name",
+                           months="How many months of past videos to clip too (default 10, 0 = none)")
+    async def channel_set(interaction: discord.Interaction, link: str,
+                          months: app_commands.Range[int, 0, 60] = 10) -> None:
+        async def text():
+            here = interaction.channel
+            home = here.parent_id if isinstance(here, discord.Thread) else interaction.channel_id
+            return channel_text(await api().set_channel(link, months, str(home)))
+        await _deferred(interaction, text)
+
+    @channel_group.command(name="show", description="How far the channel has got")
+    async def channel_show(interaction: discord.Interaction) -> None:
+        async def text():
+            return channel_text(await api().channel())
+        await _deferred(interaction, text)
+
+    @channel_group.command(name="stop", description="Stop clipping the channel")
+    async def channel_stop(interaction: discord.Interaction) -> None:
+        async def text():
+            await api().stop_channel()
+            return "⏹ Stopped. A VOD that's being clipped now still finishes."
+        await _deferred(interaction, text)
+
     @app_commands.command(name="cache", description="List cached VODs and when they expire")
     async def cache(interaction: discord.Interaction) -> None:
         async def text():
@@ -832,6 +876,6 @@ def build_client(config: BotConfig) -> VodBot:
     async def tags_remove(interaction: discord.Interaction, clip: str, tags: str) -> None:
         await _change_tags(interaction, clip, tags, add=False)
 
-    for command in (clip, edit, tags_group, game, upload, uploads, jobs, cancel, settings_group, cache):
+    for command in (clip, edit, tags_group, game, upload, uploads, jobs, cancel, settings_group, channel_group, cache):
         client.tree.add_command(command, guild=guild)
     return client

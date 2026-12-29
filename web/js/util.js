@@ -75,6 +75,13 @@ export function act(work) {
   };
 }
 
+/** How far the channel that's clipped by itself has got, in a sentence or two. */
+export function channelProgress(channel) {
+  const done = channel.total ? `${channel.done} of ${plural(channel.total, 'VOD')} clipped` : 'No VODs yet';
+  return `${done}${channel.failed ? `, ${channel.failed} failed` : ''}. `
+    + (channel.next ? `Next: ${channel.next}` : 'New uploads start by themselves.');
+}
+
 export function field(label, control, hint) {
   const id = control.id || (control.id = `f${Math.random().toString(36).slice(2)}`);
   return h('div', { class: 'field' }, h('label', { htmlFor: id }, label), control,

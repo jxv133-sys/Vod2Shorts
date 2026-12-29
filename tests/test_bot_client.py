@@ -14,7 +14,7 @@ CFG = BotConfig(token="t", guild_id=1234, api_url="http://app:6800", api_token="
 def test_build_client_registers_commands_for_guild_only():
     client = build_client(CFG)
     guild_cmds = client.tree.get_commands(guild=discord.Object(CFG.guild_id))
-    assert sorted(c.name for c in guild_cmds) == ["cache", "cancel", "clip", "edit", "game", "jobs", "settings", "tags", "upload", "uploads"]
+    assert sorted(c.name for c in guild_cmds) == ["cache", "cancel", "channel", "clip", "edit", "game", "jobs", "settings", "tags", "upload", "uploads"]
     assert client.tree.get_commands() == []
 
     settings = next(c for c in guild_cmds if c.name == "settings")
@@ -671,3 +671,61 @@ def test_an_upload_is_announced_once(monkeypatch):
     asyncio.run(client.sync_messages())
     assert message.content.endswith("https://youtu.be/x")
     assert [m.content for m in channel.sent] == ["**Big win**\n📺 On YouTube: https://youtu.be/x"]
+
+
+# ---------------------------------------------------------------------------
+# The channel that's clipped by itself
+# ---------------------------------------------------------------------------
+
+def test_the_channels_jobs_are_followed_in_their_own_thread(monkeypatch):
+    client = build_client(CFG)
+    home, thread = FakeChannel(), SimpleNamespace(id=888)
+
+    async def create_thread(name, auto_archive_duration):
+        return thread
+    send = home.send
+
+    async def send_with_threads(content=None, **kw):
+        message = await send(content, **kw)
+        message.create_thread = create_thread
+        return message
+    home.send, home.get_partial_message = send_with_threads, lambda mid: f"status {mid}"
+    monkeypatch.setattr(client, "get_partial_messageable", lambda cid: home)
+    mine = _job("queued", source="channel", discord_channel_id="6")
+    client.api, started, saved = FakeApi(), [], []
+
+    async def following():
+        return [mine, _job("queued", job_id="job-2", source="discord", discord_channel_id="6")]
+
+    async def set_job_discord(*ids):
+        saved.append(ids)
+    client.api.following, client.api.set_job_discord = following, set_job_discord
+    monkeypatch.setattr(client, "start_following", started.append)
+    asyncio.run(client.follow_channel())
+    assert started == ["job-1"]      # /clip follows its own jobs
+
+    targets = asyncio.run(client._targets(mine))
+    assert targets.clips is thread and saved == [("job-1", "888", str(home.sent[0].id))]
+
+
+def test_channel_set_posts_in_the_channel_it_was_run_in():
+    client = build_client(CFG)
+    asked = []
+
+    async def set_channel(*args):
+        asked.append(args)
+        return {"url": "https://www.youtube.com/@jay", "name": "Jay", "total": 40, "done": 3, "failed": 1,
+                "next": "Forts", "note": "The last VOD failed", "discord": True}
+    client.api = SimpleNamespace(set_channel=set_channel)
+    group = _command(client, "channel")
+    interaction, _ = _interaction()
+    interaction.channel_id = 6
+    asyncio.run(group.get_command("set").callback(interaction, "@jay", 10))
+    assert asked == [("@jay", 10, "6")]
+
+
+def test_channel_text():
+    from bot.format import channel_text
+    assert "/channel set" in channel_text({"url": ""})
+    text = channel_text({"url": "u", "name": "Jay", "total": 40, "done": 3, "failed": 0, "next": "", "note": "", "discord": False})
+    assert "3 of 40" in text and "web page" in text

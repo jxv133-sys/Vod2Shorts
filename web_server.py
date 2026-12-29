@@ -68,6 +68,7 @@ import clip_text
 from job_report import JobReport
 import ready_export
 import vod_cache
+from channel_watch import ChannelWatch
 from pipeline.game_finder import find_game
 from settings_schema import DEFAULT_SETTINGS, validate_setting
 from store import Store
@@ -125,7 +126,7 @@ class Job:
     error: str = ""
     created_at: float = field(default_factory=time.time)
     job_config_options: dict = field(default_factory=dict)
-    # Where the job came from: "upload", "gui-url" or "discord"
+    # Where the job came from: "upload", "gui-url", "discord" or "channel"
     source: str = "upload"
     source_url: str = ""
     video_title: str = ""
@@ -328,6 +329,8 @@ def _register_job(job: Job) -> None:
 
 # The YouTube upload queue; None until init_store() runs, like the store
 uploads = None
+# The channel that's clipped by itself; None until then as well
+channel = None
 
 # None until init_store() runs (in main()); persistence is then a no-op, which
 # keeps the server usable from tests and scripts that never set a data dir.
@@ -338,10 +341,11 @@ INTERRUPTED_ERROR = "Server restarted while this job was running"
 
 def init_store(data_dir: Path) -> None:
     """Open (or create) the SQLite store in *data_dir*."""
-    global _store, uploads
+    global _store, uploads, channel
     data_dir.mkdir(parents=True, exist_ok=True)
     _store = Store(str(data_dir / "vod2shorts.db"))
     uploads = UploadQueue(sys.modules[__name__], YouTube(str(data_dir / "youtube.json")))
+    channel = ChannelWatch(sys.modules[__name__])
 
 
 def _current_settings() -> dict:
@@ -3332,6 +3336,7 @@ def main() -> None:
     _load_jobs_from_store()
     threading.Thread(target=_maintenance_loop, daemon=True, name="maintenance").start()
     threading.Thread(target=uploads.run_forever, daemon=True, name="youtube-uploads").start()
+    threading.Thread(target=channel.run_forever, daemon=True, name="channel").start()
 
     if args.no_cleanup_uploads:
         CLEANUP_UPLOADS = False

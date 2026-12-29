@@ -267,6 +267,8 @@ playlists and Twitch clips are refused with a reason.
 | `/tags add clip: tags:` / `/tags remove clip: tags:` | Add or remove hashtags |
 | `/jobs` | Running and queued jobs |
 | `/cancel job:` | Cancel a job (autocompletes) |
+| `/channel set link: months:` | Clip every video of a YouTube channel and post the clips here |
+| `/channel show`, `/channel stop` | How far it has got; stop it |
 | `/settings show` | Every setting and what it does |
 | `/settings set key: value:` | Change a setting |
 | `/cache` | Cached VODs, total size, days left |
@@ -321,6 +323,26 @@ the web server, and every request needs that token. The bot keeps no state
 of its own: restart it any time and it picks up the jobs it was following.
 
 ---
+
+## Clipping a whole channel
+
+Set a YouTube channel under **Clip a channel** on the Settings page, or run
+`/channel set link:@name` in the Discord channel where the clips should go.
+
+- New uploads and finished streams are found within half an hour.
+- Past ones are clipped too, back to the months you choose (10 by default, 0 for
+  none). They run one at a time, newest first. New uploads go before them, and
+  links you paste go before both.
+- Shorts, videos under 3 minutes, members-only videos and videos that already
+  have a job are left out.
+- When a VOD fails, the next one waits an hour, then longer each time, in case
+  the PC is off. After three tries a VOD is skipped. "Run again" on its card
+  still works.
+- Nothing new starts with less than 20 GB of free disk space. Lower "Days to keep
+  VODs" if past videos fill the disk.
+
+YouTube only shows roughly how long ago a video went up, so the oldest ones may
+be a few weeks older than you asked for.
 
 ## YouTube uploads
 

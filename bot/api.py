@@ -10,6 +10,7 @@ import aiohttp
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=60)
 # Encoding a preview can take a few minutes for a long clip
 PREVIEW_TIMEOUT = aiohttp.ClientTimeout(total=900)
+CHANNEL_TIMEOUT = aiohttp.ClientTimeout(total=300)     # a long list is read page by page
 
 
 class ApiError(Exception):
@@ -149,6 +150,18 @@ class ApiClient:
 
     async def update_settings(self, changes: dict) -> dict:
         return (await self._call("PATCH", "/settings", json=changes))[1]
+
+    async def channel(self) -> dict:
+        """The channel that's clipped by itself."""
+        return (await self._call("GET", "/channel"))[1]
+
+    async def set_channel(self, url: str, months: float, discord_channel_id: str) -> dict:
+        return (await self._call("PUT", "/channel", json={
+            "url": url, "months": months, "discord_channel_id": discord_channel_id},
+            timeout=CHANNEL_TIMEOUT))[1]
+
+    async def stop_channel(self) -> dict:
+        return (await self._call("DELETE", "/channel"))[1]
 
     async def cache(self) -> dict:
         return (await self._call("GET", "/cache"))[1]
