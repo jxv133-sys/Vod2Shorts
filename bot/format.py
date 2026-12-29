@@ -207,7 +207,21 @@ def channel_text(channel: dict) -> str:
         return "📺 No channel is set. Pick one with `/channel set`."
     lines = [f"📺 **{channel['name']}** — {channel['done']} of {channel['total']} VODs clipped"
              + (f", {channel['failed']} failed" if channel.get("failed") else "")]
-    lines.append(f"Next: {channel['next']}" if channel.get("next") else "New uploads start by themselves.")
+    running = channel.get("running")
+    if channel.get("stopping"):
+        lines.append(("⏸ Paused. " if channel.get("paused") else "") + f"Stopping {running}, which goes back to the top of the list.")
+    elif channel.get("paused"):
+        lines.append(f"⏸ Pausing once {running} is done." if running
+                     else "⏸ Paused. Go on with `/channel resume`.")
+    elif running:
+        lines.append(f"Now: {running}")
+    if channel.get("up_next"):
+        lines.append("Up next:")
+        lines += [f"{i}. {video['title']}" for i, video in enumerate(channel["up_next"], 1)]
+        if channel["left"] > len(channel["up_next"]):
+            lines.append(f"…and {channel['left'] - len(channel['up_next'])} more")
+    else:
+        lines.append("New uploads start by themselves.")
     if channel.get("note"):
         lines.append(f"⚠️ {channel['note']}")
     if not channel.get("discord"):

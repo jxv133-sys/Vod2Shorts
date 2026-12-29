@@ -144,6 +144,31 @@ def add_settings_routes(bp: Blueprint, server: ModuleType) -> None:
         except ValueError as exc:
             return _error(str(exc), 400)
 
+    def _channel_change(change):
+        if server.channel is None:
+            return _error("The server has no data directory", 503)
+        body = request.get_json(silent=True)
+        try:
+            return jsonify(change(body if isinstance(body, dict) else {}))
+        except ValueError as exc:
+            return _error(str(exc), 400)
+
+    @bp.post("/channel/pause")
+    def pause_channel():
+        return _channel_change(lambda body: server.channel.pause(body.get("now") is True))
+
+    @bp.post("/channel/resume")
+    def resume_channel():
+        return _channel_change(lambda body: server.channel.resume())
+
+    @bp.get("/channel/queue")
+    def channel_queue():
+        return jsonify(server.channel.queue() if server.channel else {"left": [], "skipped": []})
+
+    @bp.post("/channel/queue/<vid>")
+    def move_in_channel(vid):
+        return _channel_change(lambda body: server.channel.move(vid, str(body.get("action"))))
+
     @bp.delete("/channel")
     def stop_channel():
         return jsonify(server.channel.stop() if server.channel else {"url": ""})

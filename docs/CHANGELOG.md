@@ -3,6 +3,9 @@
 ## Better clips, mass clip, new web page - December 2026
 
 ### Added
+- **Up next:** the New batch page lists what the channel clips next. VODs can be
+  moved to the top or skipped, and the channel can be paused, also with
+  `/channel pause` and `/channel resume`.
 - **Editing timed to the joke:** the LLM names the line that makes a bit land. The
   main zoom goes on the end of that line instead of the loudest moment, and a
   second of the silence after it stays in. Without such a line it's the loudest

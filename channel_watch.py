@@ -28,6 +28,7 @@ TICK_SECONDS = 20.0
 MAX_TRIES = 3
 LONGEST_PAUSE = 12 * 3600.0
 ENOUGH_SPACE = 20e9         # bytes; a long stream and its clips fit in this
+SHOWN = 5                   # how many of the next videos the page shows at first
 RECENT = 30                 # entries per tab that are always looked at: a stream may end late
 DAY = 86400.0
 STATE = "channel"
@@ -136,6 +137,10 @@ def list_videos(url: str, since: float, known: set[str] = frozenset(),
     return name, sorted(found.values(), key=lambda v: -v["timestamp"])
 
 
+def _briefly(videos) -> list[dict]:
+    return [{"id": v["id"], "title": v["title"], "timestamp": v["timestamp"]} for v in videos]
+
+
 class ChannelWatch:
     """The channel being clipped, kept in the store so that it survives restarts."""
 
@@ -151,6 +156,7 @@ class ChannelWatch:
         return {"url": "", "name": "", "months": MONTHS, "since": 0.0, "discord_channel_id": "",
                 "videos": [], "again_at": 0.0, "done": [], "failed": [], "tries": {}, "job": None, "check_at": 0.0,
                 "check_note": "", "note": "", "pause_until": 0.0, "failures": 0,
+                "paused": False, "back": "", "first": [], "skipped": [],
                 **((store.get_value(STATE) if store else None) or {})}
 
     def _save(self, state: dict) -> None:
@@ -168,14 +174,16 @@ class ChannelWatch:
         return str(getattr(job.status, "value", job.status))
 
     def _left(self, state: dict) -> list[dict]:
-        """Videos to clip, in order: failed ones wait until the rest had a turn.
+        """Videos to clip, in order: the ones put first, then the newest. Failed ones
+        wait until the rest had a turn.
         Jobs from before everything was to be clipped again don't count."""
-        done, jobs = set(state["done"]), self._by_video()
+        done, jobs = {*state["done"], *state["skipped"]}, self._by_video()
         taken = {vid for vid, own in jobs.items()
                  if any(self._status(j) in ACTIVE or (self._status(j) not in ("failed", "cancelled")
                                                       and j.created_at >= state["again_at"]) for j in own)}
         left = [v for v in state["videos"] if v["id"] not in done and v["id"] not in taken]
-        return sorted(left, key=lambda v: (state["tries"].get(v["id"], 0), -v["timestamp"]))
+        first = {vid: i for i, vid in enumerate(state["first"])}
+        return sorted(left, key=lambda v: (first.get(v["id"], len(first)), state["tries"].get(v["id"], 0), -v["timestamp"]))
 
     # -- for the page and the bot --------------------------------------------
 
@@ -185,13 +193,73 @@ class ChannelWatch:
             return {"url": "", "months": state["months"]}
         now = time.time() if now is None else now
         left = self._left(state)
-        ids = {v["id"] for v in state["videos"]}
+        everything = {v["id"] for v in state["videos"]}
+        ids = everything - set(state["skipped"])
+        job = self._running(state)
         failed = len(ids & set(state["failed"]))
         waiting = state["note"] if state["pause_until"] > now or not state["pause_until"] else ""
         return {"url": state["url"], "name": state["name"], "months": state["months"],
-                "total": len(ids), "left": len(left), "done": len(ids) - len(left) - failed,
-                "failed": failed, "next": left[0]["title"] if left else "",
+                "total": len(ids), "left": len(left), "done": len(ids) - len(left) - failed - bool(job),
+                "failed": failed, "skipped": len(everything) - len(ids),
+                "next": left[0]["title"] if left else "", "up_next": _briefly(left[:SHOWN]),
+                "paused": state["paused"], "running": job.video_title if job else "",
+                "stopping": bool(job and state["back"]),
                 "note": waiting or state["check_note"], "discord": bool(state["discord_channel_id"])}
+
+    def _running(self, state: dict):
+        """The channel's own job, if it isn't finished yet."""
+        job = self._server._get_job(state["job"]["id"]) if state["job"] else None
+        return job if job and self._status(job) in ACTIVE else None
+
+    def queue(self) -> dict:
+        """Every video that's still to come, in order, and the skipped ones."""
+        state = self._load()
+        skipped = set(state["skipped"])
+        return {"left": _briefly(self._left(state)),
+                "skipped": _briefly(v for v in state["videos"] if v["id"] in skipped)}
+
+    def pause(self, now_too: bool = False) -> dict:
+        """Start nothing more until :meth:`resume`. The running VOD finishes, or with
+        *now_too* it's stopped and goes back to the top of the list."""
+        with self._lock:
+            state = self._load()
+            state["paused"] = True
+            job = self._running(state)
+            if now_too and job:
+                state["back"] = state["job"]["video"]
+                job.cancel_event.set()
+            self._save(state)
+        return self.view()
+
+    def resume(self) -> dict:
+        with self._lock:
+            state = self._load()
+            state.update(paused=False, pause_until=0.0, note="")
+            self._save(state)
+        self._wake.set()
+        return self.view()
+
+    def move(self, vid: str, action: str) -> dict:
+        """Put a video ``first``, ``skip`` it, or ``restore`` a skipped one.
+
+        Raises:
+            ValueError: an unknown action, or a video that isn't on the list (any more).
+        """
+        if action not in ("first", "skip", "restore"):
+            raise ValueError("Send first, skip or restore")
+        with self._lock:
+            state = self._load()
+            here = state["skipped"] if action == "restore" else [v["id"] for v in self._left(state)]
+            if vid not in here:
+                raise ValueError("That VOD isn't on the list any more")
+            for name in ("first", "skipped"):
+                state[name] = [v for v in state[name] if v != vid]
+            if action == "first":
+                state["first"].insert(0, vid)
+            elif action == "skip":
+                state["skipped"].append(vid)
+            self._save(state)
+        return self.view()
 
     def set(self, url: str, months=MONTHS, discord_channel_id: str = "", now: float | None = None) -> dict:
         """Clip this channel from now on, and what it put up in the last *months* months.
@@ -224,7 +292,7 @@ class ChannelWatch:
         """Start no more. The running job finishes, and what was done is remembered."""
         with self._lock:
             state = self._load()
-            state.update(url="", videos=[], note="", check_note="")
+            state.update(url="", videos=[], note="", check_note="", paused=False)
             self._save(state)
         return self.view()
 
@@ -287,6 +355,13 @@ class ChannelWatch:
         if status in ACTIVE:
             return
         state["job"] = None
+        back, state["back"] = state["back"], ""
+        if back == vid and status == "cancelled":
+            # Stopped by a pause: it gets its turn again, before the others
+            state["first"] = [vid, *(v for v in state["first"] if v != vid)]
+            if job and not job.result_clips:
+                self._server.forget_job(job.job_id)
+            return
         if status != "failed":
             state["done"].append(vid)
             if status != "cancelled":
@@ -326,7 +401,7 @@ class ChannelWatch:
             self._save(state)
 
     def _start_next(self, state: dict, now: float) -> None:
-        if state["job"] or now < state["pause_until"]:
+        if state["paused"] or state["job"] or now < state["pause_until"]:
             return
         if any(self._status(j) in ACTIVE for j in self._server._all_jobs()):
             return
@@ -349,6 +424,7 @@ class ChannelWatch:
         job.video_title = job.video_title or video["title"]
         self._server._persist(job)
         state["job"] = {"id": job.job_id, "video": video["id"]}
+        state["first"] = [v for v in state["first"] if v != video["id"]]
         # A failed try with nothing to show makes way for this one
         for old in self._by_video().get(video["id"], []):
             if old is not job and self._status(old) == "failed" and not old.result_clips:

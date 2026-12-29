@@ -122,7 +122,8 @@ function channelBox(state) {
     stop.hidden = again.hidden = !now.url;
     save.textContent = now.url ? 'Save' : 'Clip this channel';
     status.replaceChildren(...now.url ? [
-      h('p', {}, 'Clipping ', h('a', { href: now.url, target: '_blank', rel: 'noreferrer' }, now.name), `. ${channelProgress(now)}`),
+      h('p', {}, 'Clipping ', h('a', { href: now.url, target: '_blank', rel: 'noreferrer' }, now.name), `${now.paused ? ' (paused)' : ''}. ${channelProgress(now)}. `,
+        h('a', { href: '#new' }, 'See what’s up next')),
       now.note && h('p', { class: 'job-error' }, now.note)].filter(Boolean) : []);
   }
   const start = act(async () => {
