@@ -227,6 +227,8 @@ nav a[aria-current] { color: var(--text); border-bottom-color: var(--caption); }
 .channel-status { margin: 12px 0; }
 .channel-status:empty { display: none; }
 .channel-buttons { display: flex; gap: 10px; margin-top: 16px; }
+.channel-buttons + .fold, form + .fold { margin-top: 18px; }
+.youtube .fold .check { margin: 10px 0 14px; }
 .channel-line { margin: 0 0 22px; overflow-wrap: anywhere; }
 
 /* Facecam */

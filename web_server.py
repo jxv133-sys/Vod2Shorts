@@ -674,6 +674,22 @@ def _delete_clip_files(clip: dict) -> tuple[list[str], list[str]]:
     return deleted, errors
 
 
+def delete_unkept(job: Job) -> int:
+    """Delete a finished job's clips that were neither kept nor put on YouTube, and the
+    job itself once it has none left. The downloaded video stays. Returns how many went."""
+    with _review_lock:
+        gone = [c for c in job.result_clips if c.get("review") != "kept" and not c.get("uploaded_at")
+                and not c.get("upload_status") and c.get("vertical_status") not in ("queued", "running")]
+        for clip in gone:
+            _delete_clip_files(clip)
+        job.result_clips[:] = [c for c in job.result_clips if c not in gone]
+    if job.result_clips:
+        _persist(job)
+    elif gone:
+        forget_job(job.job_id)
+    return len(gone)
+
+
 # ---------------------------------------------------------------------------
 # Vertical versions made when a clip is kept (one at a time)
 # ---------------------------------------------------------------------------

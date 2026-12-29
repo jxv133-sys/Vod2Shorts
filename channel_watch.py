@@ -149,7 +149,7 @@ class ChannelWatch:
     def _load(self) -> dict:
         store = self._server._store
         return {"url": "", "name": "", "months": MONTHS, "since": 0.0, "discord_channel_id": "",
-                "videos": [], "done": [], "failed": [], "tries": {}, "job": None, "check_at": 0.0,
+                "videos": [], "again_at": 0.0, "done": [], "failed": [], "tries": {}, "job": None, "check_at": 0.0,
                 "check_note": "", "note": "", "pause_until": 0.0, "failures": 0,
                 **((store.get_value(STATE) if store else None) or {})}
 
@@ -168,10 +168,12 @@ class ChannelWatch:
         return str(getattr(job.status, "value", job.status))
 
     def _left(self, state: dict) -> list[dict]:
-        """Videos to clip, in order: failed ones wait until the rest had a turn."""
+        """Videos to clip, in order: failed ones wait until the rest had a turn.
+        Jobs from before everything was to be clipped again don't count."""
         done, jobs = set(state["done"]), self._by_video()
         taken = {vid for vid, own in jobs.items()
-                 if any(self._status(j) not in ("failed", "cancelled") for j in own)}
+                 if any(self._status(j) in ACTIVE or (self._status(j) not in ("failed", "cancelled")
+                                                      and j.created_at >= state["again_at"]) for j in own)}
         left = [v for v in state["videos"] if v["id"] not in done and v["id"] not in taken]
         return sorted(left, key=lambda v: (state["tries"].get(v["id"], 0), -v["timestamp"]))
 
@@ -225,6 +227,30 @@ class ChannelWatch:
             state.update(url="", videos=[], note="", check_note="")
             self._save(state)
         return self.view()
+
+    def again(self, delete_old: bool = False, now: float | None = None) -> dict:
+        """Clip every video of the channel again, from the newest. Downloads stay.
+
+        *delete_old* deletes their old clips, except those kept or put on YouTube.
+
+        Raises:
+            ValueError: no channel is set.
+        """
+        now = time.time() if now is None else now
+        with self._lock:
+            state = self._load()
+            if not state["url"]:
+                raise ValueError("Set a channel first")
+            state.update(again_at=now, done=[], failed=[], tries={}, note="", pause_until=0.0, failures=0)
+            self._save(state)
+        deleted = 0
+        if delete_old:
+            jobs = self._by_video()
+            for video in state["videos"]:
+                deleted += sum(self._server.delete_unkept(job) for job in jobs.get(video["id"], [])
+                               if self._status(job) not in ACTIVE)
+        self._wake.set()
+        return {**self.view(now), "deleted": deleted}
 
     # -- the work --------------------------------------------------------------
 

@@ -268,6 +268,7 @@ playlists and Twitch clips are refused with a reason.
 | `/jobs` | Running and queued jobs |
 | `/cancel job:` | Cancel a job (autocompletes) |
 | `/channel set link: months:` | Clip every video of a YouTube channel and post the clips here |
+| `/channel again delete_old:` | Clip all of its videos again; downloaded VODs are kept |
 | `/channel show`, `/channel stop` | How far it has got; stop it |
 | `/settings show` | Every setting and what it does |
 | `/settings set key: value:` | Change a setting |
@@ -338,6 +339,9 @@ Set a YouTube channel under **Clip a channel** on the Settings page, or run
 - When a VOD fails, the next one waits an hour, then longer each time, in case
   the PC is off. After three tries a VOD is skipped. "Run again" on its card
   still works.
+- **Clip everything again** (or `/channel again`) starts over with every VOD. The
+  downloads stay. Old clips stay too unless you choose to delete them, and ones
+  you kept or uploaded are never deleted.
 - Nothing new starts with less than 20 GB of free disk space. Lower "Days to keep
   VODs" if past videos fill the disk.
 

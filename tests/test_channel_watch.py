@@ -246,3 +246,37 @@ def test_the_bot_follows_the_channels_jobs_only_with_a_place_to_post(watch, tabs
     watch.tick(NOW)
     [job] = client.get("/api/bot/jobs?following=1", headers=auth).get_json()["jobs"]
     assert (job["source"], job["discord_channel_id"], job["video_title"]) == ("channel", "5", "VOD a")
+
+
+def test_clipping_everything_again(watch, tabs, server, client):  # noqa: F811
+    now = time.time()
+    tabs["videos"] = [_entry("b", 1), _entry("a", 2), _entry("c", 3)]
+    ids = {}
+    for name in "ba":
+        ids[name] = _done_job(server, source="channel", n=3, job_id=f"job-{name}")
+        ids[name].source_url = f"https://www.youtube.com/watch?v={name.ljust(11, 'x')}"
+        ids[name].created_at = now - 500
+    other = _done_job(server, source="gui-url", job_id="other")      # not on the channel
+    kept, uploaded, plain = ids["b"].result_clips
+    kept["review"], uploaded["uploaded_at"] = "kept", 5.0
+    vod = server / "data" / "vod_cache" / "youtube_b.mp4"
+    vod.parent.mkdir()
+    vod.write_bytes(b"v")
+    watch.set("@jay", 10, now=NOW)
+    assert watch.view()["left"] == 1
+
+    assert watch.again(now=now)["left"] == 3
+    assert len(ids["b"].result_clips) == 3      # old clips stay unless asked
+
+    body = client.post("/api/channel/again", json={"delete_old": True}).get_json()
+    assert (body["deleted"], body["left"]) == (4, 3)
+    assert ids["b"].result_clips == [kept, uploaded] and not web_server._get_job("job-a")
+    import os
+    assert os.path.exists(kept["path"]) and not os.path.exists(plain["path"]) and vod.exists()
+    assert len(other.result_clips) == 2
+    watch.tick(NOW)
+    assert _jobs()[-1] == ("b", "queued") and watch.view()["left"] == 2
+
+
+def test_again_needs_a_channel(watch, client):  # noqa: F811
+    assert client.post("/api/channel/again", json={}).status_code == 400

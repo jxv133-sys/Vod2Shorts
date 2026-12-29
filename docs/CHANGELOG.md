@@ -12,7 +12,8 @@
 - **Clip a whole channel:** set a YouTube channel on the Settings page, or with
   `/channel set` in Discord to get its clips posted there. New uploads are
   clipped as they come, and past ones (10 months by default) one at a time when
-  nothing else is running.
+  nothing else is running. "Clip everything again" starts over without
+  downloading again.
 - **Fewer good moments thrown away:** the LLM first says where the best bit near
   a moment starts and ends, and then rates that cut, instead of rating a rough
   cut. Its scale fits gaming streams, and misheard words or quiet audio don't
