@@ -378,7 +378,7 @@ def test_a_clip_does_not_stop_while_people_are_still_talking(monkeypatch):
     monkeypatch.setattr(clip_picker, "generate_json",
                         lambda *a: _answer(better_first_line=2, better_last_line=4))
     clip = clip_picker.Clip(28, 60.7, 0.9, 1, [], peak=40.5)
-    assert clip_picker.judge_cut(clip, sentences, _loud(40), _config(min_clip_duration=13.0))[1] == (32, end_of_talk)
+    assert clip_picker.judge_cut(clip, sentences, _loud(40), _config(min_clip_duration=15.0))[1] == (32, end_of_talk)
 
 
 def test_the_last_word_gets_a_beat_and_the_llm_can_read_on():
