@@ -47,6 +47,7 @@ DROP_BELOW = 4             # still under this: not worth posting...
 FAIR_BELOW = 3             # ...unless something happens in it and it isn't lower than this
 FAIR_PAYOFF = 5
 HOPELESS = 0.30            # a clip the LLM scores lower than this is never used to fill up
+SAME_BIT = 0.25            # clips sharing more than this much of the shorter one are the same bit
 SNAP_BACK = 8.0            # seconds a start may move back to where its sentence begins
 DEAD_AIR = 0.35            # a pause no louder than this is cut out in editing (edit_plan.QUIET)
 LONGEST_SPAN = 120.0       # seconds of video a cut may cover, counting such pauses
@@ -521,8 +522,10 @@ def _candidates(scored: list[ScoredSegment], wanted: int, loudness: Loudness) ->
     return found
 
 
-def _overlaps(a: Clip, b: Clip) -> bool:
-    return a.start < b.end and b.start < a.end
+def _same_bit(a: Clip, b: Clip) -> bool:
+    """A few shared seconds are fine: one bit often starts where the last one ends."""
+    shared = min(a.end, b.end) - max(a.start, b.start)
+    return shared > SAME_BIT * min(a.end - a.start, b.end - b.start)
 
 
 def _look_at(clips: list[Clip], config: Config, video_path: str, duration: float, game: str,
@@ -693,8 +696,9 @@ def pick_clips(config: Config, scored_segments: list[ScoredSegment], transcript:
         moments[id(clip)]["result"] = WEAK
     chosen: list[Clip] = []
     for clip in good + fill:
-        if any(_overlaps(clip, other) for other in chosen):
-            moments[id(clip)]["result"] = OVERLAP
+        better = next((other for other in chosen if _same_bit(clip, other)), None)
+        if better:
+            moments[id(clip)].update(result=OVERLAP, better=better.start)
             continue
         chosen.append(clip)
     # Dedup sorts by score, so put the judged-first order back afterwards

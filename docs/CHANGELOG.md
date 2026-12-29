@@ -3,6 +3,9 @@
 ## Better clips, mass clip, new web page - December 2026
 
 ### Added
+- **Neighbouring bits both survive:** a moment is only dropped for a better clip
+  when they share more than a quarter of the shorter one, not a single second.
+  The list of dropped moments links to the clip that won.
 - **Clip a whole channel:** set a YouTube channel on the Settings page, or with
   `/channel set` in Discord to get its clips posted there. New uploads are
   clipped as they come, and past ones (10 months by default) one at a time when

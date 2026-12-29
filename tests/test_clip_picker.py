@@ -434,3 +434,18 @@ def test_a_failed_cut_question_keeps_the_plain_cut(monkeypatch):
     monkeypatch.setattr(clip_picker, "generate_json", fake)
     clips = pick_clips(_config(llm_enabled=True), _scored(transcript, {24: 0.9}), transcript, 600, None)
     assert len(clips) == 2 and all(c.judgement.hook == 8 for c in clips)
+
+
+def test_neighbours_may_share_a_few_seconds_but_not_the_bit(monkeypatch):
+    from job_report import JobReport
+    cuts = {100: (90, 120), 160: (115, 145), 220: (92, 122)}      # 5 s shared, then 28 s
+    monkeypatch.setattr(clip_picker, "choose_cut", lambda clip, *a: cuts[clip.peak])
+    monkeypatch.setattr(clip_picker, "judge_cut", lambda clip, *a: clip_picker.ClipJudgement(8, 8, 9 if clip.start < 91 else 7, 8))
+    monkeypatch.setattr(clip_picker, "_candidates", lambda *a: [
+        clip_picker.Clip(p, p + 5, 0.5, 0, [0], peak=float(p)) for p in cuts])
+    transcript, report = _stream(), JobReport()
+    clips = pick_clips(_config(llm_enabled=True, top_n=5), _scored(transcript, {24: 0.9}), transcript, 600, None,
+                       report=report)
+    assert sorted(round(c.start) for c in clips) == [90, 115]
+    [lost] = [m for m in report.moments if m["result"] == "overlap"]
+    assert round(lost["start"]) == 92 and round(lost["better"]) == 90
