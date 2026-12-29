@@ -95,7 +95,7 @@ class Config:
 
     # Clip selection
     top_n_clips: int = 6             # Raised from 5
-    min_clip_duration: float = 15.0
+    min_clip_duration: float = 20.0
     max_clip_duration: float = 45.0
     clip_hard_max: float = 60.0      # the LLM may stretch a cut to this if the story needs it
     max_expansion_gap: float = 15.0  # Stop expanding across silence gaps > this many seconds

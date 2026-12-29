@@ -2,7 +2,7 @@
 
 1. Take about three candidate moments per clip wanted.
 2. Find each moment's peak (the loudest reaction near it).
-3. Cut 15-45 s around the peak on sentence boundaries, with only the setup
+3. Cut 20-45 s around the peak on sentence boundaries, with only the setup
    it needs, ending just after the reaction.
 4. With an LLM, judge the finished cut, let it move weak cuts once, and drop
    the ones that still don't work.
@@ -34,7 +34,11 @@ logger = logging.getLogger(__name__)
 CANDIDATES_PER_CLIP = 3
 MIN_PEAK_GAP = 30.0        # two candidates never share a moment
 IDEAL_LEAD = 9.0           # seconds of setup before the peak
-MAX_REACTION = 10.0        # seconds kept after the peak
+MAX_REACTION = 15.0        # seconds kept after the peak
+END_PAUSE = 1.5            # talk that stops for this long is over...
+CALM_PAUSE = 0.8           # ...or for this long, when it has gone quiet too
+LAST_BEAT = 1.5            # seconds left to breathe after the last word, if nobody speaks
+SEE_BEFORE, SEE_AFTER = 30.0, 45.0   # seconds around a cut the LLM can read and choose from
 SENTENCE_PAUSE = 0.6
 MAX_SENTENCE = 8.0         # longer lines without punctuation are split at a pause
 MOVE_MARGIN = 0.05         # the LLM's own cut may score this much lower and still win
@@ -208,7 +212,7 @@ def _pad(start: float, end: float, words: list[WordTimestamp], starts: list[floa
     floor = words[before].end if before >= 0 else 0.0
     ceiling = words[after].start if after < len(words) else duration
     return (max(0.0, min(start, max(floor, start - 0.15))),
-            min(duration, max(end, min(ceiling - 0.05, end + 0.6))))
+            min(duration, max(end, min(ceiling - 0.05, end + LAST_BEAT))))
 
 
 def cut_around(peak: float, sentences: list[Sentence], loudness: Loudness,
@@ -230,7 +234,7 @@ def cut_around(peak: float, sentences: list[Sentence], loudness: Loudness,
         if _finished(s.text):
             whole = s.end
         # A normal voice after a shout is quieter too, so quiet alone isn't the end
-        if s.end >= peak + 2.0 and (gap >= 0.8 or (calmed and gap >= 0.3)):
+        if s.end >= peak + 2.0 and (gap >= END_PAUSE or (calmed and gap >= CALM_PAUSE)):
             break
     end = min(end, peak + MAX_REACTION + MAX_SENTENCE, duration)
 
@@ -327,15 +331,19 @@ Score only the lines marked >>, as they are, from 1 to 10. Be strict: 5 is avera
 - hook: do the first 3 seconds make a stranger stay? Rambling or mid-thought openings are 1-3.
 - standalone: can a stranger follow it with no other context?
 - payoff: does something funny, surprising, tense or useful actually happen?
-- ending: does it stop soon after the payoff or reaction, on a complete thought? If the lines
-  after the last >> carry on the same story, it is 1-3.
+- ending: does it feel finished? The payoff has landed, people have reacted to it and the
+  thought is complete. If it stops while the moment is still going, or the lines after the
+  last >> carry on the same story, joke or argument, it is 1-3.
 
 better_first_line / better_last_line: the line numbers this clip should start and end on.
 Start where a thought begins, never halfway through one or on a reply to something the
-viewer didn't hear. End after the payoff and the reaction to it, never in the middle of a
-story. The loudest moment doesn't have to be in it. Choose the version with the strongest opening and only the setup it needs, between
-{config.min_clip_duration:.0f} and {max(config.clip_hard_max, config.max_clip_duration):.0f} seconds long. Repeat the current
-lines if the cut is already right.
+viewer didn't hear. Read on past the last >> line before choosing the end: stay for the
+reaction, the comeback and any follow-up that is as good, and stop where the moment is really
+over, never in the middle of a story. An ending that feels abrupt is worse than a few extra
+seconds, but don't run on into a new subject. The loudest moment doesn't have to be in it.
+Choose the version with the strongest opening. It must be between {config.min_clip_duration:.0f} and
+{max(config.clip_hard_max, config.max_clip_duration):.0f} seconds long, and most good ones are 25 to 45. Repeat the current lines if the cut
+is already right.
 
 teaser_line: one line from later in your version to play first, before the clip starts over
 from its beginning. It must be a complete sentence that a stranger understands with nothing
@@ -382,7 +390,7 @@ def judge_cut(clip: Clip, sentences: list[Sentence], loudness: Loudness,
         LLMScoringError: no usable answer.
     """
     near = [i for i, s in enumerate(sentences)
-            if s.end > clip.start - 25.0 and s.start < clip.end + 20.0]
+            if s.end > clip.start - SEE_BEFORE and s.start < clip.end + SEE_AFTER]
     if not near:
         raise LLMScoringError("No speech to judge")
     first, last = near[0], near[-1]
@@ -401,8 +409,12 @@ def judge_cut(clip: Clip, sentences: list[Sentence], loudness: Loudness,
         return judgement, None
     if not first <= a <= b <= last:
         return judgement, None
-    # Too short: more setup before it, so that it still ends on the payoff
-    shortest = config.min_clip_duration * 0.8
+    # Too short: first whatever is said right after it, so that it doesn't end abruptly
+    # (a pause means it was over), then more setup before it
+    shortest = config.min_clip_duration
+    while (b < last and sentences[b + 1].start - sentences[b].end < END_PAUSE
+           and _played(sentences, a, b, loudness, config) < shortest):
+        b += 1
     while a > first and _played(sentences, a, b, loudness, config) < shortest:
         a -= 1
     while b < last and _played(sentences, a, b, loudness, config) < shortest:

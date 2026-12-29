@@ -24,7 +24,7 @@ from pipeline.llm_client import generate_json
 
 logger = logging.getLogger(__name__)
 
-BEFORE, AFTER = 8.0, 8.0          # seconds around the cut, for when the judge moves it
+BEFORE, AFTER = 8.0, 15.0         # seconds around the cut, for when the judge moves it
 MAX_FRAMES = 14
 AROUND_PEAK = (-1.0, 0.5, 2.0)    # always looked at: this is where it happens
 MIN_GAP = 0.8                     # frames closer together than this show the same thing
