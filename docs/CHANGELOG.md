@@ -3,6 +3,9 @@
 ## Better clips, mass clip, new web page - December 2026
 
 ### Added
+- **Frame-looking gets unstuck:** a model that starts repeating a counter it read
+  on the screen is stopped and asked once more, instead of leaving that moment to
+  be judged without a picture.
 - **Neighbouring bits both survive:** a moment is only dropped for a better clip
   when they share more than a quarter of the shorter one, not a single second.
   The list of dropped moments links to the clip that won.
